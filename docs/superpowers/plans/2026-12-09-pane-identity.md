@@ -27,14 +27,15 @@
 
 ---
 
-### Task 1: uid 类型、迁移纯函数与主进程接入（必须一次提交）
+### Task 1: uid 类型、迁移纯函数、主进程与渲染层接入（必须一次提交）
 
-> **本任务必须一次提交。** 给 PaneSlot 加必填 uid 后，src/main/main.ts 的 createDefaultPanes() 会立刻报 TS2322（tsconfig.electron.json 的 include 覆盖 src/main 与 src/shared）。拆成两步会让中间提交编译不过，且 && 短路导致测试根本没执行。
+> **本任务必须一次提交。** src/shared/types.ts 同时被两个 tsconfig 检查：tsconfig.electron.json 的 include 是 ["src/main","src/shared"]，tsconfig.json 的 include 是 ["src/renderer","src/shared"]。给 PaneSlot 加必填 uid 后，main.ts 的 createDefaultPanes() 与 App.tsx 的 FALLBACK_SETTINGS 会同时报 TS2322。只改一边，另一边立即红；拆成两个提交必然出现红提交。
 
 **Files:**
 - Modify: src/shared/types.ts:71-86
 - Create: src/shared/pane-identity.ts
 - Modify: src/main/main.ts:187-199 与 :240-246
+- Modify: src/renderer/App.tsx:89-99
 - Test: tests/pane-identity.test.cjs
 
 **Interfaces:**
@@ -104,6 +105,38 @@ test('mergeLoadedPanes keeps existing uid and dedupes across panes', () => {
   assert.equal(out[0].uid, 'same');
   assert.notEqual(out[1].uid, out[0].uid);
 });
+
+// 边界：uid 是空串 / 空白 / 非字符串时，必须重新生成而不是保留
+test('treats empty, blank and non-string uid as missing', () => {
+  assert.notEqual(ensurePaneUids([{ uid: '' }])[0].uid, '');
+  assert.notEqual(ensurePaneUids([{ uid: '   ' }])[0].uid.trim(), '');
+  assert.equal(typeof ensurePaneUids([{ uid: 123 }])[0].uid, 'string');
+});
+
+// 边界：不要修改入参，调用方可能在原数组上另有引用
+test('does not mutate the input array', () => {
+  const input = [{ slotIndex: 0 }];
+  ensurePaneUids(input);
+  assert.equal(input[0].uid, undefined);
+});
+
+// 边界：存档里的 slotIndex 与位置不符时，以位置为准
+test('mergeLoadedPanes overrides a wrong saved slotIndex', () => {
+  const out = mergeLoadedPanes([{ slotIndex: 7 }, { slotIndex: 7 }], [{ slotIndex: 0 }, { slotIndex: 1 }]);
+  assert.deepEqual(out.map((x) => x.slotIndex), [0, 1]);
+});
+
+// 边界：合并默认值时不能丢掉用户的音量与偏好字段
+test('mergeLoadedPanes keeps user preference fields', () => {
+  const out = mergeLoadedPanes(
+    [{ volume: 0.3, webZoom: 'auto', danmakuEnabled: false }],
+    [{ slotIndex: 0, muted: true }]
+  )[0];
+  assert.equal(out.volume, 0.3);
+  assert.equal(out.webZoom, 'auto');
+  assert.equal(out.danmakuEnabled, false);
+  assert.equal(out.muted, true);
+});
 ```
 
 - [ ] **Step 2: 运行测试确认失败**
@@ -120,56 +153,29 @@ Expected: FAIL —— 找不到 dist-electron/shared/pane-identity.js
 - ensurePaneUids<T>(panes: T[]): Array<T & { uid: string }>：按顺序遍历，用 Set 记录已占用 uid；uid 缺失、非字符串、空串、重复时用 crypto.randomUUID() 生成并继续去重；返回新数组，不修改入参。
 - mergeLoadedPanes(saved, defaults)：逐条合并 { ...defaults[i], ...saved[i], slotIndex: i }，再整体过 ensurePaneUids。
 
-- [ ] **Step 4: 改 main.ts 两处**
+- [ ] **Step 4: 改 main.ts 两处与 App.tsx 一处**
 
 createDefaultPanes() 的 return 包一层 ensurePaneUids，数组字面量保持原样。
 
 main.ts:240-246 的 panes 计算改为：长度为 4 时调用 mergeLoadedPanes(parsed.settings.panes, defaults.panes)，否则用 defaults.panes。
 
-- [ ] **Step 5: 运行测试确认通过**
+App.tsx:89-99 的 FALLBACK_SETTINGS.panes 同样用 ensurePaneUids 包裹，字段不变。
 
-Run: cd ~/code/git/yourown-live && ./node_modules/.bin/tsc -p tsconfig.electron.json && node --test tests/pane-identity.test.cjs
-Expected: PASS，7 个测试全过，tsc EXIT=0
+- [ ] **Step 5: 运行测试确认通过（两个 tsconfig 都要跑）**
+
+Run: cd ~/code/git/yourown-live && ./node_modules/.bin/tsc -p tsconfig.electron.json && ./node_modules/.bin/tsc --noEmit && node --test tests/pane-identity.test.cjs
+Expected: PASS，11 个测试全过，两条 tsc 均 EXIT=0。只跑 tsconfig.electron.json 会漏掉渲染层的红。
 
 - [ ] **Step 6: 提交**
 
 ```bash
-git add src/shared/types.ts src/shared/pane-identity.ts src/main/main.ts tests/pane-identity.test.cjs
+git add src/shared/types.ts src/shared/pane-identity.ts src/main/main.ts src/renderer/App.tsx tests/pane-identity.test.cjs
 git commit -m "feat(pane): add stable uid and idempotent save migration"
 ```
 
 ---
 
-### Task 2: 渲染层 fallback pane 生成 uid
-
-**Files:**
-- Modify: src/renderer/App.tsx:89-99
-
-**Interfaces:**
-- Consumes: ensurePaneUids (Task 1)
-- Produces: 渲染层 FALLBACK_SETTINGS.panes 每个元素带唯一 uid
-
-> src/renderer/App.tsx:68 的 FALLBACK_SETTINGS 类型是 AppSettings，其 panes 字面量同样会因必填 uid 报错。本任务与 Task 1 共同满足 tsc --noEmit 门禁。
-
-- [ ] **Step 1: 改 FALLBACK_SETTINGS 的 panes**
-
-把 panes 的 [0,1,2,3].map(...) 用 ensurePaneUids 包裹，字段保持不变。
-
-- [ ] **Step 2: 类型检查**
-
-Run: cd ~/code/git/yourown-live && ./node_modules/.bin/tsc --noEmit
-Expected: EXIT=0
-
-- [ ] **Step 3: 提交**
-
-```bash
-git add src/renderer/App.tsx
-git commit -m "feat(pane): generate uid for renderer fallback panes"
-```
-
----
-
-### Task 3: 三处 React key 全部改用 uid（核心修复）
+### Task 2: 三处 React key 全部改用 uid（核心修复）
 
 **Files:**
 - Modify: src/renderer/components/SplitGrid.tsx:293
@@ -213,7 +219,7 @@ git commit -m "fix(pane): key all three pane renderers by uid so swapping preser
 
 ## 人工验证清单（Windows）
 
-Task 1-3 完成后在 Windows 逐条确认。这些无法在 Mac 上自动化。
+Task 1-2 完成后在 Windows 逐条确认。这些无法在 Mac 上自动化。
 
 - [ ] 首次启动：收藏、分组、布局、音量原样保留
 - [ ] 直连模式两个分屏互换：两端视频都不中断
