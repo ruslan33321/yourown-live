@@ -501,11 +501,13 @@ function configureLiveSession(): void {
   // Narrow Referer/Origin hook by default; widens automatically only while a mobile-mode webview is open
   refreshLiveSessionHeaderHooks(true);
 
-  // Explicitly approve fullscreen, media, DRM (mediaKeySystem), pointerLock & copy-link clipboard write inside webviews
+  // Explicitly approve fullscreen, DRM (mediaKeySystem), pointerLock & copy-link clipboard write inside webviews.
+  // 'media'（摄像头 / 麦克风）刻意不放行：应用不做音视频采集。
   liveSession.setPermissionRequestHandler((_wc, permission, callback) => {
+    // 注意：'media' 在 Electron 中代表摄像头/麦克风/扬声器访问，不是音视频播放权限。
+    // 应用自身不采集音视频，任何页面（含广告 iframe、自由网页分屏）都不应静默拿到它。
     callback(
       permission === 'fullscreen' ||
-        permission === 'media' ||
         permission === 'mediaKeySystem' ||
         permission === 'pointerLock' ||
         permission === 'clipboard-sanitized-write'
@@ -1437,9 +1439,9 @@ function configureDirectStreamNetworking(): void {
   const defaultSes = session.defaultSession;
 
   defaultSes.setPermissionRequestHandler((_wc, permission, callback) => {
+    // 同上：不放行 'media'（摄像头/麦克风），渲染层不需要。
     callback(
       permission === 'fullscreen' ||
-        permission === 'media' ||
         permission === 'pointerLock' ||
         permission === 'clipboard-sanitized-write'
     );

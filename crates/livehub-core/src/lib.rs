@@ -4,7 +4,6 @@ pub mod danmaku;
 use flate2::write::{GzEncoder, ZlibEncoder};
 use flate2::Compression;
 use napi_derive::napi;
-use regex::{Regex, RegexBuilder};
 use std::io::Write;
 use std::time::Instant;
 
@@ -31,69 +30,6 @@ pub struct NativeBenchResult {
     pub decoded_messages: u32,
     pub elapsed_ms: f64,
     pub packets_per_sec: u32,
-}
-
-enum CompiledRule {
-    Regex(Regex),
-    SubstringLower(String),
-}
-
-#[napi]
-pub struct NativeKeywordFilter {
-    rules: Vec<CompiledRule>,
-}
-
-#[napi]
-impl NativeKeywordFilter {
-    #[napi(constructor)]
-    pub fn new(keywords: Vec<String>) -> Self {
-        let mut f = Self { rules: Vec::new() };
-        f.set_keywords(keywords);
-        f
-    }
-
-    #[napi]
-    pub fn set_keywords(&mut self, keywords: Vec<String>) {
-        self.rules.clear();
-        for raw in keywords {
-            let k = raw.trim();
-            if k.is_empty() {
-                continue;
-            }
-            if k.len() >= 2 && k.starts_with('/') && k.ends_with('/') {
-                let pattern = &k[1..k.len() - 1];
-                if let Ok(re) = RegexBuilder::new(pattern).case_insensitive(true).build() {
-                    self.rules.push(CompiledRule::Regex(re));
-                    continue;
-                }
-            }
-            self.rules.push(CompiledRule::SubstringLower(k.to_lowercase()));
-        }
-    }
-
-    #[napi]
-    pub fn is_blocked(&self, text: String) -> bool {
-        if self.rules.is_empty() {
-            return false;
-        }
-        let mut lower_cache: Option<String> = None;
-        for rule in &self.rules {
-            match rule {
-                CompiledRule::Regex(re) => {
-                    if re.is_match(&text) {
-                        return true;
-                    }
-                }
-                CompiledRule::SubstringLower(sub) => {
-                    let lower = lower_cache.get_or_insert_with(|| text.to_lowercase());
-                    if lower.contains(sub.as_str()) {
-                        return true;
-                    }
-                }
-            }
-        }
-        false
-    }
 }
 
 #[napi]
@@ -212,7 +148,11 @@ pub fn benchmark_native_danmaku(iterations: u32) -> NativeBenchResult {
         decode_huya_slice(&huya_pkt, &mut scratch);
         decode_douyu_slice(&douyu_pkt, &mut scratch);
         let (_ack, dy_msgs) = decode_douyin_slice(&dy_frame, true);
-        decoded_count = decoded_count.saturating_add((scratch.len() + dy_msgs.len()) as u32);
+        // 抖音那一路是独立返回的（不写进 scratch），必须与 scratch.len() 同时累加；
+        // 早期实现误把 dy_msgs.len() 与 scratch.len() 相加却漏掉其本身，导致每轮少算抖音消息。
+        decoded_count = decoded_count
+            .saturating_add(scratch.len() as u32)
+            .saturating_add(dy_msgs.len() as u32);
     }
 
     let elapsed_sec = started.elapsed().as_secs_f64();

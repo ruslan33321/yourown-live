@@ -204,6 +204,10 @@ export function UpdateModal({
 
   const handleInstall = async () => {
     if (!downloadState.filePath) return;
+    if (!downloadState.verifiedSha256) {
+      setActionHint('该安装包未通过 SHA-256 校验，已拒绝执行。请到 GitHub Release 页面手动下载');
+      return;
+    }
     const res = await window.livehub.installDownloadedUpdate(downloadState.filePath);
     if (!res.ok) {
       setActionHint(res.error || '启动安装程序失败');
