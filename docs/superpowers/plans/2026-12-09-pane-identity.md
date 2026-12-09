@@ -1,4 +1,17 @@
-# 分屏身份化（Pane Identity）实施计划
+# 分屏身份化（Pane Identity）实施计划 —— 已作废
+
+> ⚠️ **本计划已被取代，不要照它实施。**
+>
+> 它建立在「把 React key 从 slotIndex 换成 uid 就能让 webview 不重建」这个假设上。
+> 该假设已被实测否决（Electron 45 + 真实 React 19）：重排 children 时无论用哪个 key，
+> webview 的 guest 都会被销毁重建，webContentsId 会变。
+>
+> 现行方案见：
+> - 决策与实测：docs/adr/0002-pane-swap-must-be-css-positioning.md
+> - 设计：docs/superpowers/specs/2026-12-10-pane-swap-css-design.md
+> - 计划：docs/superpowers/plans/2026-12-10-pane-swap-css.md
+>
+> 保留本文是因为它记录的 uid 迁移（Task 1）仍然有效，且被现行方案复用。
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox syntax for tracking.
 

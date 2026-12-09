@@ -1318,22 +1318,6 @@ export function App() {
       return cur;
     });
     setActiveSlotIndex(toSlot);
-
-    // 临时诊断（验证完毕后删除）：互换成败看这里。
-    // 期望：互换前后同一路分屏的 webContentsId 不变（说明是移动而非重建）。
-    {
-      requestAnimationFrame(() => {
-        const report = Array.from(document.querySelectorAll('webview')).map((el) => {
-          const wv = el as HTMLElement & { getWebContentsId?: () => number };
-          try {
-            return { id: wv.getWebContentsId?.(), src: wv.getAttribute('src') };
-          } catch {
-            return { id: 'error', src: wv.getAttribute('src') };
-          }
-        });
-        console.info('[pane-swap] webviews after swap:', report);
-      });
-    }
   }, []);
 
   const handleChangeLayout = useCallback((layout: LayoutMode) => {
