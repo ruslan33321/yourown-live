@@ -1,0 +1,49 @@
+{
+  "slotIndexKey": {
+    "before": [
+      {
+        "uid": "A",
+        "wcId": 2
+      },
+      {
+        "uid": "B",
+        "wcId": 3
+      }
+    ],
+    "after": [
+      {
+        "uid": "B",
+        "wcId": 2
+      },
+      {
+        "uid": "A",
+        "wcId": 3
+      }
+    ],
+    "aPreserved": false
+  },
+  "uidKey": {
+    "before": [
+      {
+        "uid": "A",
+        "wcId": 4
+      },
+      {
+        "uid": "B",
+        "wcId": 5
+      }
+    ],
+    "after": [
+      {
+        "uid": "B",
+        "wcId": 5
+      },
+      {
+        "uid": "A",
+        "wcId": 6
+      }
+    ],
+    "aPreserved": false,
+    "bPreserved": true
+  }
+}

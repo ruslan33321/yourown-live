@@ -1,0 +1,29 @@
+{
+  "before": [
+    {
+      "uid": "A",
+      "wcId": 2,
+      "left": "0px"
+    },
+    {
+      "uid": "B",
+      "wcId": 3,
+      "left": "400px"
+    }
+  ],
+  "after": [
+    {
+      "uid": "A",
+      "wcId": 2,
+      "left": "400px"
+    },
+    {
+      "uid": "B",
+      "wcId": 3,
+      "left": "0px"
+    }
+  ],
+  "aPreserved": true,
+  "bPreserved": true,
+  "aMovedVisually": true
+}
