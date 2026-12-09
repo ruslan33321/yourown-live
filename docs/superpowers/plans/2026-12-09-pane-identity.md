@@ -2,297 +2,238 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox syntax for tracking.
 
-**Goal:** 拖拽互换两个分屏后，两边的 webview 不再重建，正在播放的视频不中断。
+**Goal:** 拖拽互换两个分屏后，任何模式的分屏都不重建 webview，正在播放的视频不中断。
 
-**Architecture:** 给 `PaneSlot` 增加稳定的 `uid` 字段，把 React 的组件 key 从「槽位位置」`slotIndex` 换成「内容身份」`uid`。互换时 `handleSwapPanes` 已经交换完整的 pane 对象，uid 因此自然跟随内容移动；React 看到 key 在换位置而非内容变化，会移动 DOM 节点而不是卸载重建 webview。
+**Architecture:** 给 PaneSlot 增加稳定的 uid，把 React 的组件 key 从槽位位置换成内容身份。互换时 handleSwapPanes 已交换完整 pane 对象，uid 随内容移动；React 因此移动 DOM 节点而不是卸载重建 webview。
 
-**Tech Stack:** TypeScript、React 19、Electron 45、node:test（CJS 测试文件）
+**Tech Stack:** TypeScript、React 19、Electron 45、node:test（CJS）
 
-**Spec:** `docs/superpowers/specs/2026-12-09-pane-identity-design.md`
+**Spec:** docs/superpowers/specs/2026-12-09-pane-identity-design.md
 
 ## Global Constraints
 
-- `PaneSlot.uid` 类型为 `string`，必填，用 `crypto.randomUUID()` 生成
-- 不修改 `PersistedState` 的整体结构，只在 `settings.panes[]` 的每个元素上增加 `uid`
-- 加载存档时 `parsed.settings.panes.length === 4` 的判断保持不变
-- 迁移必须幂等：对同一份输入重复执行，输出完全一致
-- 测试文件使用 CJS（`.test.cjs`），放在 `tests/`，运行命令为 `node --test tests/<file>.test.cjs`
-- 不能在 Mac 上验证渲染行为；渲染相关行为由人工在 Windows 上验证
+- PaneSlot.uid 类型为 string，必填，用 crypto.randomUUID() 生成；不需要 isSecureContext 兜底（主进程是 Node 24，渲染层是 file:// trusted origin）
+- 迁移必须幂等：同一输入重复执行，输出一致
+- 测试文件为 CJS（.test.cjs），放在 tests/
+- 渲染行为不能在 Mac 上验证，需人工在 Windows 确认
 
 ## Review Focus
 
-1. **老存档首次加载**：用户升级后第一次打开应用，收藏、分组、布局、音量必须原样保留，只有 `uid` 被补上。
-2. **手工编辑过的存档**：存档里出现重复 uid 或缺失 uid 时，应用仍能正常启动且两个分屏内容不串。
-3. **拖拽互换后播放不中断**：左右两侧都在播放时互换，两端视频都应继续播放、进度连续。
-4. **同一槽位换新地址**：把某个分屏的 URL 换成另一个直播间时，webview 应当重建并加载新页面。
-5. **布局缩放后互换**：从 `2x2` 切到 `1x2` 再互换，可见分屏的内容不串位。
+1. **老存档首次加载**：升级后第一次打开，收藏、分组、布局、音量原样保留，只有 uid 被补上。
+2. **手工编辑过的存档**：重复 uid 或缺失 uid 时仍能启动，两个分屏内容不串。
+3. **三种分屏分支的互换**：直连 pane、网页模式 live pane（LivePane.tsx:3150 分支）、免费网页 pane（LivePane.tsx:3057 分支），任意组合互换都不能重建。
+4. **同一槽位换新地址**：webview 应当重建并加载新页面（期望行为）。
+5. **缩布局后互换**：从 2x2 切到 1x2 再互换，可见分屏内容不串位。
 
 ---
 
-### Task 1: PaneSlot 增加 uid 字段与迁移纯函数
+### Task 1: uid 类型、迁移纯函数与主进程接入（必须一次提交）
+
+> **本任务必须一次提交。** 给 PaneSlot 加必填 uid 后，src/main/main.ts 的 createDefaultPanes() 会立刻报 TS2322（tsconfig.electron.json 的 include 覆盖 src/main 与 src/shared）。拆成两步会让中间提交编译不过，且 && 短路导致测试根本没执行。
 
 **Files:**
-- Modify: `src/shared/types.ts:71-86`
-- Create: `src/shared/pane-identity.ts`
-- Test: `tests/pane-identity.test.cjs`
+- Modify: src/shared/types.ts:71-86
+- Create: src/shared/pane-identity.ts
+- Modify: src/main/main.ts:187-199 与 :240-246
+- Test: tests/pane-identity.test.cjs
 
 **Interfaces:**
 - Consumes: 无
 - Produces:
-  - `PaneSlot.uid: string`
-  - `ensurePaneUids<T extends { uid?: string }>(panes: T[]): T[]` — 返回新数组；缺失 uid 的补生成，重复的重新生成；已有且唯一的 uid 原样保留
+  - PaneSlot.uid: string
+  - ensurePaneUids<T>(panes: T[]): Array<T & { uid: string }>
+  - mergeLoadedPanes<T extends { slotIndex?: number; uid?: string }>(saved: T[], defaults: Array<{ slotIndex: number }>): Array<T & { slotIndex: number; uid: string }>
+
+> 签名必须是 <T>(panes: T[])，不能用 <T extends { uid?: string }>(panes: T[]): T[]。后者因 weak type 检测会拒收本来就没有 uid 的对象，且返回类型中 uid 仍是可选，实测报 TS2345 与 TS2322。
 
 - [ ] **Step 1: 写失败的测试**
+
+写入 tests/pane-identity.test.cjs：
 
 ```js
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { ensurePaneUids } = require('../dist-electron/shared/pane-identity.js');
+const { ensurePaneUids, mergeLoadedPanes } = require('../dist-electron/shared/pane-identity.js');
 
 test('fills missing uid on every pane', () => {
-  const panes = [{ slotIndex: 0 }, { slotIndex: 1 }];
-  const out = ensurePaneUids(panes);
+  const out = ensurePaneUids([{ slotIndex: 0 }, { slotIndex: 1 }]);
   assert.equal(out.length, 2);
-  assert.ok(out[0].uid && typeof out[0].uid === 'string');
-  assert.ok(out[1].uid && typeof out[1].uid === 'string');
+  assert.ok(out.every((x) => typeof x.uid === 'string' && x.uid.length > 0));
   assert.notEqual(out[0].uid, out[1].uid);
 });
 
 test('preserves existing unique uids', () => {
-  const panes = [{ slotIndex: 0, uid: 'a' }, { slotIndex: 1, uid: 'b' }];
-  const out = ensurePaneUids(panes);
-  assert.equal(out[0].uid, 'a');
-  assert.equal(out[1].uid, 'b');
+  const out = ensurePaneUids([{ uid: 'a' }, { uid: 'b' }]);
+  assert.deepEqual(out.map((x) => x.uid), ['a', 'b']);
 });
 
-test('regenerates duplicate uids so only the first occurrence keeps it', () => {
-  const panes = [{ slotIndex: 0, uid: 'dup' }, { slotIndex: 1, uid: 'dup' }];
-  const out = ensurePaneUids(panes);
+test('regenerates duplicate uids, first occurrence keeps it', () => {
+  const out = ensurePaneUids([{ uid: 'dup' }, { uid: 'dup' }]);
   assert.equal(out[0].uid, 'dup');
   assert.notEqual(out[1].uid, 'dup');
-  assert.ok(out[1].uid);
 });
 
-test('is idempotent: running twice yields the same uids', () => {
+test('is idempotent', () => {
   const once = ensurePaneUids([{ slotIndex: 0 }, { slotIndex: 1 }]);
   const twice = ensurePaneUids(once);
-  assert.deepEqual(twice.map((p) => p.uid), once.map((p) => p.uid));
+  assert.deepEqual(twice.map((x) => x.uid), once.map((x) => x.uid));
 });
 
 test('empty array returns empty array', () => {
   assert.deepEqual(ensurePaneUids([]), []);
 });
+
+test('legacy save: keeps user data, fills uid, forces slotIndex to index', () => {
+  const defaults = [{ slotIndex: 0, muted: true }, { slotIndex: 1, muted: true }];
+  const saved = [{ url: 'https://live.douyin.com/2', title: 'douyin', muted: false }];
+  const out = mergeLoadedPanes(saved, defaults);
+  assert.equal(out.length, 1);
+  assert.equal(out[0].url, 'https://live.douyin.com/2');
+  assert.equal(out[0].title, 'douyin');
+  assert.equal(out[0].muted, false);
+  assert.equal(out[0].slotIndex, 0);
+  assert.ok(out[0].uid && out[0].uid.length > 0);
+});
+
+test('mergeLoadedPanes keeps existing uid and dedupes across panes', () => {
+  const defaults = [{ slotIndex: 0 }, { slotIndex: 1 }];
+  const saved = [{ uid: 'same', slotIndex: 9 }, { uid: 'same', slotIndex: 9 }];
+  const out = mergeLoadedPanes(saved, defaults);
+  assert.equal(out[0].slotIndex, 0);
+  assert.equal(out[1].slotIndex, 1);
+  assert.equal(out[0].uid, 'same');
+  assert.notEqual(out[1].uid, out[0].uid);
+});
 ```
 
 - [ ] **Step 2: 运行测试确认失败**
 
-Run: `cd ~/code/git/yourown-live && ./node_modules/.bin/tsc -p tsconfig.electron.json && node --test tests/pane-identity.test.cjs`
-Expected: FAIL — Cannot find module '../dist-electron/shared/pane-identity.js'
+Run: cd ~/code/git/yourown-live && ./node_modules/.bin/tsc -p tsconfig.electron.json && node --test tests/pane-identity.test.cjs
+Expected: FAIL —— 找不到 dist-electron/shared/pane-identity.js
 
-- [ ] **Step 3: 实现类型与函数**
+- [ ] **Step 3: 加类型与实现两个纯函数**
 
-在 `src/shared/types.ts` 的 `PaneSlot` 里，把 `slotIndex: number;` 之后插入一行：
+在 src/shared/types.ts 的 PaneSlot 里、slotIndex 之后插入字段 uid: string;（带注释说明它是稳定身份、不要用 slotIndex 代替）。
 
-```ts
-  /** 分屏的稳定身份。互换位置时随内容一起移动；不要用 slotIndex 代替它。 */
-  uid: string;
-```
+新建 src/shared/pane-identity.ts，导出：
 
-新建 `src/shared/pane-identity.ts`，导出 `ensurePaneUids`。实现要点：按数组顺序遍历，维护一个 `Set<string>` 记录已占用 uid；uid 缺失、非字符串、为空串、或已在 Set 中时，用 `crypto.randomUUID()` 生成新的并继续去重直到不冲突；其余原样保留。返回新数组，不修改入参。
+- ensurePaneUids<T>(panes: T[]): Array<T & { uid: string }>：按顺序遍历，用 Set 记录已占用 uid；uid 缺失、非字符串、空串、重复时用 crypto.randomUUID() 生成并继续去重；返回新数组，不修改入参。
+- mergeLoadedPanes(saved, defaults)：逐条合并 { ...defaults[i], ...saved[i], slotIndex: i }，再整体过 ensurePaneUids。
 
-- [ ] **Step 4: 运行测试确认通过**
+- [ ] **Step 4: 改 main.ts 两处**
 
-Run: `cd ~/code/git/yourown-live && ./node_modules/.bin/tsc -p tsconfig.electron.json && node --test tests/pane-identity.test.cjs`
-Expected: PASS，5 个测试全过
+createDefaultPanes() 的 return 包一层 ensurePaneUids，数组字面量保持原样。
 
-- [ ] **Step 5: 提交**
+main.ts:240-246 的 panes 计算改为：长度为 4 时调用 mergeLoadedPanes(parsed.settings.panes, defaults.panes)，否则用 defaults.panes。
 
-```bash
-git add src/shared/types.ts src/shared/pane-identity.ts tests/pane-identity.test.cjs
-git commit -m "feat(pane): add stable uid to PaneSlot with idempotent migration helper"
-```
+- [ ] **Step 5: 运行测试确认通过**
 
----
----
-
-### Task 2: 主进程默认 pane 与存档加载接入 uid
-
-**Files:**
-- Modify: `src/main/main.ts:188-199`（createDefaultPanes）
-- Modify: `src/main/main.ts:240-246`（存档加载）
-- Test: `tests/pane-identity.test.cjs`（追加一个针对老存档的用例）
-
-**Interfaces:**
-- Consumes: `ensurePaneUids` (Task 1)
-- Produces: `createDefaultPanes(): PaneSlot[]` 返回的每个 pane 都带唯一 uid
-
-- [ ] **Step 1: 写失败的测试**
-
-追加到 `tests/pane-identity.test.cjs`：
-
-```js
-test('legacy save without uid gets uids and keeps user data', () => {
-  const legacy = [
-    { slotIndex: 0, url: 'https://live.bilibili.com/1', title: 'B站', muted: false, volume: 0.5 },
-    { slotIndex: 1, url: 'https://live.douyin.com/2', title: '抖音', muted: true },
-  ];
-  const out = ensurePaneUids(legacy);
-  assert.equal(out[0].url, 'https://live.bilibili.com/1');
-  assert.equal(out[0].volume, 0.5);
-  assert.equal(out[1].title, '抖音');
-  assert.ok(out.every((p) => typeof p.uid === 'string' && p.uid.length > 0));
-});
-```
-
-- [ ] **Step 2: 运行测试确认通过**
-
-Run: `cd ~/code/git/yourown-live && ./node_modules/.bin/tsc -p tsconfig.electron.json && node --test tests/pane-identity.test.cjs`
-Expected: PASS。此用例锁住「老存档内容不被破坏」这个行为（迁移函数在 Task 1 已实现）。
-
-- [ ] **Step 3: 改 createDefaultPanes**
-
-在 `createDefaultPanes` 的 return 表达式外面包一层 `ensurePaneUids`，数组字面量内容保持不变，只额外保证每个元素带 uid。
-
-- [ ] **Step 4: 改存档加载路径**
-
-把 `main.ts:240-246` 的 panes 计算改为对合并结果再跑一次迁移：先用默认值补齐每个 pane 字段，再整体传给 `ensurePaneUids`。顺序很重要：先合并再迁移，老存档缺失的字段由默认值补齐后 uid 才会被正确识别。
-
-- [ ] **Step 5: 类型检查**
-
-Run: `cd ~/code/git/yourown-live && ./node_modules/.bin/tsc -p tsconfig.electron.json --noEmit`
-Expected: EXIT=0
+Run: cd ~/code/git/yourown-live && ./node_modules/.bin/tsc -p tsconfig.electron.json && node --test tests/pane-identity.test.cjs
+Expected: PASS，7 个测试全过，tsc EXIT=0
 
 - [ ] **Step 6: 提交**
 
 ```bash
-git add src/main/main.ts tests/pane-identity.test.cjs
-git commit -m "feat(pane): generate uid in default panes and migrate legacy saves"
+git add src/shared/types.ts src/shared/pane-identity.ts src/main/main.ts tests/pane-identity.test.cjs
+git commit -m "feat(pane): add stable uid and idempotent save migration"
 ```
 
 ---
 
-### Task 3: 渲染层初始 pane 生成 uid
+### Task 2: 渲染层 fallback pane 生成 uid
 
 **Files:**
-- Modify: `src/renderer/App.tsx:89-99`
+- Modify: src/renderer/App.tsx:89-99
 
 **Interfaces:**
-- Consumes: `ensurePaneUids` (Task 1)
-- Produces: 渲染层初始 settings.panes 的每个元素都带唯一 uid
+- Consumes: ensurePaneUids (Task 1)
+- Produces: 渲染层 FALLBACK_SETTINGS.panes 每个元素带唯一 uid
 
-- [ ] **Step 1: 改初始 pane 构造**
+> src/renderer/App.tsx:68 的 FALLBACK_SETTINGS 类型是 AppSettings，其 panes 字面量同样会因必填 uid 报错。本任务与 Task 1 共同满足 tsc --noEmit 门禁。
 
-把 `App.tsx:89` 的 `panes: [0, 1, 2, 3].map(...)` 改为用 `ensurePaneUids` 包裹同样的数组字面量。字段与现有完全一致，不要增删。
+- [ ] **Step 1: 改 FALLBACK_SETTINGS 的 panes**
+
+把 panes 的 [0,1,2,3].map(...) 用 ensurePaneUids 包裹，字段保持不变。
 
 - [ ] **Step 2: 类型检查**
 
-Run: `cd ~/code/git/yourown-live && ./node_modules/.bin/tsc --noEmit`
-Expected: EXIT=0。PaneSlot.uid 必填会强制所有构造点补齐，任何遗漏在此暴露。
+Run: cd ~/code/git/yourown-live && ./node_modules/.bin/tsc --noEmit
+Expected: EXIT=0
 
 - [ ] **Step 3: 提交**
 
 ```bash
 git add src/renderer/App.tsx
-git commit -m "feat(pane): generate uid for renderer initial panes"
+git commit -m "feat(pane): generate uid for renderer fallback panes"
 ```
 
 ---
 
-### Task 4: React key 改用 uid（核心修复）
+### Task 3: 三处 React key 全部改用 uid（核心修复）
 
 **Files:**
-- Modify: `src/renderer/components/SplitGrid.tsx:293`
-- Modify: `src/renderer/components/LivePane.tsx:3058`
+- Modify: src/renderer/components/SplitGrid.tsx:293
+- Modify: src/renderer/components/LivePane.tsx:3058（免费网页分支）
+- Modify: src/renderer/components/LivePane.tsx:3151（网页模式 live 分支）
 
 **Interfaces:**
-- Consumes: `PaneSlot.uid` (Task 1)
+- Consumes: PaneSlot.uid (Task 1)
 - Produces: 无
 
-- [ ] **Step 1: 改 LivePane 的 key**
+> **必须改三处，不是两处。** LivePane 有两条 webview 渲染分支：isWebPane 免费网页走 3057 行，pane.url 且带 preload 的网页模式直播走 3150 行。只改 3058 的话，切到网页模式观看的直播分屏互换时照样重建、断播。
 
-`SplitGrid.tsx:293` 由 `key={pane.slotIndex}` 改为 `key={pane.uid}`。
+- [ ] **Step 1: 改三处 key**
 
-- [ ] **Step 2: 改 webview 的 key**
+- SplitGrid.tsx:293：key={pane.slotIndex} → key={pane.uid}
+- LivePane.tsx:3058：模板 key 里 web-${pane.slotIndex} → web-${pane.uid}，保留 ${pane.url} 与 ${webUaMode}
+- LivePane.tsx:3151：模板 key 里 ${pane.slotIndex}-${pane.url} → ${pane.uid}-${pane.url}
 
-`LivePane.tsx:3058` 的模板字符串由 `web-${pane.slotIndex}-...` 改为 `web-${pane.uid}-...`，保留后面的 `${pane.url}-${webUaMode}`。保留 url 是刻意的：同一分屏换新地址时 webview 仍需重建。
+保留 url 是刻意的：同一分屏换新地址时 webview 仍需重建。
 
-- [ ] **Step 3: 确认没有其他位置用 slotIndex 当 React key**
+- [ ] **Step 2: 确认没有遗漏任何 slotIndex 形式的 key**
 
-Run: `cd ~/code/git/yourown-live && grep -rn "key={pane.slotIndex}" src/renderer/`
-Expected: 无输出
-
-- [ ] **Step 4: 类型检查**
-
-Run: `cd ~/code/git/yourown-live && ./node_modules/.bin/tsc --noEmit`
-Expected: EXIT=0
-
-- [ ] **Step 5: 提交**
-
-```bash
-git add src/renderer/components/SplitGrid.tsx src/renderer/components/LivePane.tsx
-git commit -m "fix(pane): key panes by uid so swapping preserves live webviews"
-```
-
-提交信息正文需说明：互换前 key 是 slotIndex，webview key 内嵌 pane.url，导致互换时 webview 被卸载重建。改用 uid 后 React 移动 DOM 节点而非重建。并列出如果仍然断播的排查顺序：uid 缺失或重复、其他仍按 slotIndex 的 key、LivePane 内其他挂载点。
-
----
-
-### Task 5: 放大与全屏状态随内容移动
-
-**Files:**
-- Modify: `src/renderer/App.tsx:1307-1316`
-
-**Interfaces:**
-- Consumes: 无
-- Produces: 无
-
-- [ ] **Step 1: 确认现有行为**
-
-读 `App.tsx:1307-1316`。`setMaximizedSlotIndex` 与 `setFullscreenSlotIndex` 已把 fromSlot 与 toSlot 互换，在旧模型下恰好等于「放大跟着内容走」。加 uid 后语义不变，因此本任务不改逻辑，只补注释锁定意图。
-
-- [ ] **Step 2: 补注释**
-
-在 `App.tsx:1307` 的 `setMaximizedSlotIndex` 上方加一行注释：放大与全屏跟着分屏内容走，互换时两槽位状态对调，与 pane 本体一起移动。不要改动这两处 setter 的逻辑。
+Run: cd ~/code/git/yourown-live && grep -rn "slotIndex" src/renderer/ | grep -i "key="
+Expected: 无输出。必须用这条组合命令；只 grep key={pane.slotIndex} 会漏掉两个模板字符串 key。
 
 - [ ] **Step 3: 类型检查**
 
-Run: `cd ~/code/git/yourown-live && ./node_modules/.bin/tsc --noEmit`
+Run: cd ~/code/git/yourown-live && ./node_modules/.bin/tsc --noEmit
 Expected: EXIT=0
 
 - [ ] **Step 4: 提交**
 
 ```bash
-git add src/renderer/App.tsx
-git commit -m "docs(pane): note that maximize/fullscreen follow pane content on swap"
+git add src/renderer/components/SplitGrid.tsx src/renderer/components/LivePane.tsx
+git commit -m "fix(pane): key all three pane renderers by uid so swapping preserves webviews"
 ```
 
----
-
-### Task 6: 更新过时的安全审查文档
-
-**Files:**
-- Modify: `docs/security-review.md:9-15`（结论摘要表）
-
-- [ ] **Step 1: 标注已修复项**
-
-该文档写于 v0.1.14。把 P0（斗鱼 node:vm）与 P1（media 权限）标注为已修复，分别指向 `src/main/douyu-signer.ts` 与 `isAllowedSessionPermission()`；补充更新链 SHA 强制校验的现状。保留原有分析，只追加状态标注。
-
-- [ ] **Step 2: 提交**
-
-```bash
-git add docs/security-review.md
-git commit -m "docs(security): mark fixed items in review against current code"
-```
+提交信息需说明：原先 key 含 slotIndex 且 webview key 内嵌 pane.url，互换时 webview 被卸载重建；改用 uid 后 React 移动节点而非重建。若仍断播，按序排查：uid 缺失或重复、仍有 slotIndex 形式的 key、webview 是否在别处挂载。
 
 ---
 
 ## 人工验证清单（Windows）
 
-完成 Task 1-4 后，在 Windows 上逐条确认。这些行为无法在本机自动化验证。
+Task 1-3 完成后在 Windows 逐条确认。这些无法在 Mac 上自动化。
 
 - [ ] 首次启动：收藏、分组、布局、音量原样保留
-- [ ] 左右两侧都播放时互换：两端视频都不中断
-- [ ] 互换后弹幕跟随各自画面，没有串台
+- [ ] 直连模式两个分屏互换：两端视频都不中断
+- [ ] 免费网页 pane 与直播 pane 互换：两边都不重建
+- [ ] 网页模式（切到网页观看）的直播分屏互换：不重建、不断播
+- [ ] 互换前后记录两边 webview 的 webContentsId：应保持不变（证明是移动而非重建）
 - [ ] 某个分屏换成新直播间：页面正常重新加载
+- [ ] 互换后弹幕跟随各自画面，没有串台
 - [ ] 拖拽后关闭应用重开：两个分屏仍在互换后的位置
 - [ ] 从 2x2 切到 1x2 再互换：可见分屏内容不串位
+
+---
+
+## 未验证的核心假设
+
+「webview 的 React key 从 slotIndex 换成 uid 后，React 移动 DOM 节点而不是销毁重建 guest」这一点未能实测：本机 node_modules/electron/dist 不存在（postinstall 未拉二进制）。修复依赖 React 的 key 复用语义，理论上成立，但需用上面的 webContentsId 一条在真实 Electron 中确认。
+
+---
+
+## 不在本计划范围
+
+- Task 5「放大/全屏跟随」：核查后确认 App.tsx:1307-1316 已把 fromSlot 与 toSlot 对调，在旧模型下恰好等于跟随内容，加 uid 后语义不变，无需改动。
+- Task 6「更新 security-review.md」：该文档第 10 行与 §9 已记录 P0/P1 已修复，本计划不重复。
