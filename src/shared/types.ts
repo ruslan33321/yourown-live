@@ -70,6 +70,8 @@ export interface ChannelQuickOption {
 
 export interface PaneSlot {
   slotIndex: number;
+  /** 分屏的稳定身份。互换位置时随内容一起移动；不要用 slotIndex 代替它。 */
+  uid: string;
   channelId: string | null;
   url: string | null;
   platform: ChannelPlatform | null;

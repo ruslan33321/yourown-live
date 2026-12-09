@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ShieldCheck, Tv } from 'lucide-react';
 import { applyCastRemoteCommandToSettings } from '../shared/cast-command';
+import { ensurePaneUids } from '../shared/pane-identity';
 import {
   DEFAULT_GROUPS,
   LAYOUT_CONFIGS,
@@ -86,17 +87,19 @@ const FALLBACK_SETTINGS: AppSettings = {
   hiddenDefaultGroups: [],
   splitRatios: { col: 50, row: 50 },
   bossKeyShortcut: 'Alt+X',
-  panes: [0, 1, 2, 3].map((slotIndex) => ({
-    slotIndex,
-    channelId: null,
-    url: null,
-    platform: null,
-    title: `画面 ${slotIndex + 1}`,
-    muted: slotIndex !== 0,
-    mode: 'pure',
-    volume: 1,
-    fitMode: 'contain',
-  })),
+  panes: ensurePaneUids(
+    [0, 1, 2, 3].map((slotIndex) => ({
+      slotIndex,
+      channelId: null,
+      url: null,
+      platform: null,
+      title: `画面 ${slotIndex + 1}`,
+      muted: slotIndex !== 0,
+      mode: 'pure' as const,
+      volume: 1,
+      fitMode: 'contain' as const,
+    }))
+  ),
 };
 
 const THEME_CYCLE: ThemeMode[] = ['light', 'dark', 'system'];

@@ -18,6 +18,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import zlib from 'node:zlib';
 import { VersionedStateAuthority } from '../shared/cast-command';
+import { ensurePaneUids, mergeLoadedPanes } from '../shared/pane-identity';
 import {
   buildCanonicalUrl,
   buildWebRoomId,
@@ -185,17 +186,19 @@ function getWatchStatsFilePath(): string {
 }
 
 function createDefaultPanes(): PaneSlot[] {
-  return [0, 1, 2, 3].map((slotIndex) => ({
-    slotIndex,
-    channelId: null,
-    url: null,
-    platform: null,
-    title: `画面 ${slotIndex + 1}`,
-    muted: slotIndex !== 0,
-    mode: 'pure',
-    volume: 1,
-    fitMode: 'contain',
-  }));
+  return ensurePaneUids(
+    [0, 1, 2, 3].map((slotIndex) => ({
+      slotIndex,
+      channelId: null,
+      url: null,
+      platform: null,
+      title: `画面 ${slotIndex + 1}`,
+      muted: slotIndex !== 0,
+      mode: 'pure' as const,
+      volume: 1,
+      fitMode: 'contain' as const,
+    }))
+  );
 }
 
 function createDefaultSettings(): AppSettings {
@@ -238,11 +241,7 @@ async function loadPersistedState(): Promise<PersistedState> {
     const parsed = JSON.parse(raw) as Partial<PersistedState>;
     const defaults = createDefaultSettings();
     const panes = Array.isArray(parsed.settings?.panes) && parsed.settings.panes.length === 4
-      ? parsed.settings.panes.map((p, idx) => ({
-          ...defaults.panes[idx],
-          ...p,
-          slotIndex: idx,
-        }))
+      ? mergeLoadedPanes(parsed.settings.panes, defaults.panes)
       : defaults.panes;
     const loaded: PersistedState = {
       channels: Array.isArray(parsed.channels) ? parsed.channels : SAMPLE_CHANNELS,
