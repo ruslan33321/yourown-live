@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { LAYOUT_CONFIGS, detectPlatformFromUrl, isLivePlatform } from '../../shared/platforms';
+import { slotRect } from '../../shared/pane-layout';
 import type {
   AppSettings,
   AuthStatusMap,
@@ -144,7 +145,16 @@ export function SplitGrid({
   const [draggingAxis, setDraggingAxis] = useState<'col' | 'row' | null>(null);
 
   const visibleCount = LAYOUT_CONFIGS[settings.layout].count;
-  const visiblePanes = settings.panes.slice(0, visibleCount);
+  // 固定渲染全部分屏，DOM 顺序永不变化；位置由 slotRect 决定。
+  // 关键：必须按 uid 的稳定顺序排列，不能按数组位置。
+  // 互换时 handleSwapPanes 把 pane 对象（连同 uid）搬到对方的数组位置，
+  // 若按数组位置渲染，同一位置上的 React key 会从 uid-A 变成 uid-B，
+  // React 便会卸载重挂 —— webview 的 guest 随之重建，视频中断。
+  // 按 uid 排序后，同一 uid 始终落在同一 DOM 位置，React 只更新 props。
+  const renderedPanes = useMemo(
+    () => [...settings.panes].sort((x, y) => x.uid.localeCompare(y.uid)),
+    [settings.panes]
+  );
   const effectiveMaxSlot =
     maximizedSlotIndex !== null && maximizedSlotIndex < visibleCount ? maximizedSlotIndex : null;
   const canMaximize = visibleCount > 1;
@@ -171,12 +181,16 @@ export function SplitGrid({
     const applyDomPreview = () => {
       rafId = null;
       const { col, row } = ratiosRef.current;
-      if (settings.layout === '1x2' || settings.layout === '1+2' || settings.layout === '2x2') {
-        grid.style.gridTemplateColumns = `${col}fr ${100 - col}fr`;
-      }
-      if (settings.layout === '2x1' || settings.layout === '1+2' || settings.layout === '2x2') {
-        grid.style.gridTemplateRows = `${row}fr ${100 - row}fr`;
-      }
+      // 位置不再来自 grid 轨道，改为直接写每个分屏的 inline style（仍不触发 React 重渲染）。
+      grid.querySelectorAll<HTMLElement>('[data-pane-slot]').forEach((node) => {
+        const slot = Number(node.dataset.paneSlot);
+        const rect = slotRect(settings.layout, slot, col, row);
+        if (!rect) return;
+        node.style.left = rect.left;
+        node.style.top = rect.top;
+        node.style.width = rect.width;
+        node.style.height = rect.height;
+      });
       if (colDividerRef.current) {
         colDividerRef.current.style.left = `calc(${col}% - 4px)`;
       }
@@ -232,21 +246,16 @@ export function SplitGrid({
     };
   }, [draggingAxis, settings.layout, onChangeSplitRatios]);
 
+  // 分屏位置完全由 slotRect 决定，不再使用 grid-template。
   const gridStyle: CSSProperties = {};
-  if (effectiveMaxSlot !== null) {
-    gridStyle.gridTemplateColumns = '1fr';
-    gridStyle.gridTemplateRows = '1fr';
-  } else if (settings.layout === '1x2') {
-    gridStyle.gridTemplateColumns = `${colRatio}fr ${100 - colRatio}fr`;
-  } else if (settings.layout === '2x1') {
-    gridStyle.gridTemplateRows = `${rowRatio}fr ${100 - rowRatio}fr`;
-  } else if (settings.layout === '1+2') {
-    gridStyle.gridTemplateColumns = `${colRatio}fr ${100 - colRatio}fr`;
-    gridStyle.gridTemplateRows = `${rowRatio}fr ${100 - rowRatio}fr`;
-  } else if (settings.layout === '2x2') {
-    gridStyle.gridTemplateColumns = `${colRatio}fr ${100 - colRatio}fr`;
-    gridStyle.gridTemplateRows = `${rowRatio}fr ${100 - rowRatio}fr`;
-  }
+  const rectFor = (slotIndex: number) => {
+    if (effectiveMaxSlot !== null) {
+      return effectiveMaxSlot === slotIndex
+        ? { left: '0%', top: '0%', width: '100%', height: '100%' }
+        : null;
+    }
+    return slotRect(settings.layout, slotIndex, colRatio, rowRatio);
+  };
 
   const showColHandle =
     effectiveMaxSlot === null &&
@@ -264,7 +273,7 @@ export function SplitGrid({
         } ${draggingAxis ? 'is-resizing' : ''}`}
         style={gridStyle}
       >
-        {visiblePanes.map((pane) => {
+        {renderedPanes.map((pane) => {
           const isSolo = settings.soloSlotIndex === pane.slotIndex;
           const effectiveMuted =
             settings.globalMuted ||
@@ -286,7 +295,10 @@ export function SplitGrid({
           const isPlayerFullscreen = fullscreenSlotIndex === pane.slotIndex;
           const isHiddenByFullscreen =
             fullscreenSlotIndex !== null && fullscreenSlotIndex !== pane.slotIndex;
-          const isObscured = bossHidden || isHiddenByMaximize || isHiddenByFullscreen;
+          const paneRect = rectFor(pane.slotIndex);
+          const isLayoutHidden = paneRect === null;
+          const isObscured =
+            bossHidden || isHiddenByMaximize || isHiddenByFullscreen || isLayoutHidden;
 
           return (
             <LivePane
@@ -298,6 +310,7 @@ export function SplitGrid({
               canMaximize={canMaximize}
               isHiddenByMaximize={isHiddenByMaximize}
               isObscured={isObscured}
+              layoutRect={paneRect}
               bossHidden={bossHidden}
               isPlayerFullscreen={isPlayerFullscreen}
               effectiveMuted={effectiveMuted}

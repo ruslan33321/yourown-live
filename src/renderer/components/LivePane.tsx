@@ -306,6 +306,8 @@ interface LivePaneProps {
   canMaximize: boolean;
   isHiddenByMaximize: boolean;
   isObscured?: boolean;
+  /** 该分屏在当前布局下的可视矩形；null 表示不可见（保持挂载但隐藏并停流）。 */
+  layoutRect?: { left: string; top: string; width: string; height: string } | null;
   bossHidden?: boolean;
   isPlayerFullscreen: boolean;
   effectiveMuted: boolean;
@@ -395,6 +397,7 @@ export const LivePane = memo(function LivePane({
   canMaximize,
   isHiddenByMaximize,
   isObscured = false,
+  layoutRect,
   bossHidden = false,
   isPlayerFullscreen,
   effectiveMuted,
@@ -2182,6 +2185,20 @@ export const LivePane = memo(function LivePane({
       } ${dragOver ? 'drag-over' : ''} ${isMaximized ? 'is-maximized' : ''} ${
         isHiddenByMaximize ? 'is-hidden-by-max' : ''
       } ${isPlayerFullscreen ? 'is-player-fullscreen' : ''}`}
+      data-pane-slot={pane.slotIndex}
+      style={
+        layoutRect === null
+          ? { position: 'absolute', left: 0, top: 0, width: 0, height: 0, visibility: 'hidden' }
+          : layoutRect
+            ? {
+                position: 'absolute',
+                left: layoutRect.left,
+                top: layoutRect.top,
+                width: layoutRect.width,
+                height: layoutRect.height,
+              }
+            : undefined
+      }
       onMouseDown={() => onSelectPane(pane.slotIndex)}
       onDragOver={(e) => {
         e.preventDefault();
@@ -3055,7 +3072,7 @@ export const LivePane = memo(function LivePane({
         <div className="web-pane-stage">
           {mountReady && (
             <webview
-              key={`web-${pane.uid}-${pane.url}-${webUaMode}`}
+              key={`web-${pane.uid}-${webUaMode}`}
               ref={(node) => {
                 webviewRef.current = node as WebviewElement | null;
               }}
@@ -3148,7 +3165,7 @@ export const LivePane = memo(function LivePane({
           <>
             {mountReady && (
               <webview
-                key={`${pane.uid}-${pane.url}`}
+                key={pane.uid}
                 ref={(node) => {
                   webviewRef.current = node as WebviewElement | null;
                 }}

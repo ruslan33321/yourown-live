@@ -2,45 +2,16 @@
  * Stage: split grid, panes, floating pane HUD, empty canvas, web panes
  * ========================================================================== */
 
+/*
+ * 分屏不再使用 CSS Grid 自动排布。每个 .pane-wrapper 的 left/top/width/height
+ * 由 React 按 slotRect(layout, slotIndex, colRatio, rowRatio) 写成 inline style。
+ * 原因：<webview> 在 DOM 中被移动到别处会销毁 Chromium guest，导致视频中断；
+ * 只有保持 DOM 顺序、只改定位才能让互换不断播。详见 docs/adr/0002。
+ */
 .split-grid {
   position: relative;
   width: 100%;
   height: 100%;
-  display: grid;
-  gap: 8px;
-}
-
-.split-grid.layout-1x1 {
-  grid-template-columns: 1fr;
-  grid-template-rows: 1fr;
-}
-
-.split-grid.layout-1x2 {
-  grid-template-columns: 1fr 1fr;
-  grid-template-rows: 1fr;
-}
-
-.split-grid.layout-2x1 {
-  grid-template-columns: 1fr;
-  grid-template-rows: 1fr 1fr;
-}
-
-.split-grid.layout-1plus2 {
-  grid-template-columns: 1.75fr 1fr;
-  grid-template-rows: 1fr 1fr;
-}
-
-.split-grid.layout-1plus2 .pane-wrapper:first-child {
-  grid-row: 1 / 3;
-}
-
-.split-grid.layout-2x2 {
-  grid-template-columns: 1fr 1fr;
-  grid-template-rows: 1fr 1fr;
-}
-
-.split-grid.has-maximized .pane-wrapper:first-child {
-  grid-row: auto;
 }
 
 /* Draggable dividers */
@@ -123,7 +94,7 @@
  * ------------------------------------------------------------------------ */
 .pane-wrapper {
   container: pane / size;
-  position: relative;
+  position: absolute;
   min-width: 0;
   min-height: 0;
   display: flex;
