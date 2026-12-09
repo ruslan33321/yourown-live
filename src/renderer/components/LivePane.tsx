@@ -3055,7 +3055,7 @@ export const LivePane = memo(function LivePane({
         <div className="web-pane-stage">
           {mountReady && (
             <webview
-              key={`web-${pane.slotIndex}-${pane.url}-${webUaMode}`}
+              key={`web-${pane.uid}-${pane.url}-${webUaMode}`}
               ref={(node) => {
                 webviewRef.current = node as WebviewElement | null;
               }}
@@ -3148,7 +3148,7 @@ export const LivePane = memo(function LivePane({
           <>
             {mountReady && (
               <webview
-                key={`${pane.slotIndex}-${pane.url}`}
+                key={`${pane.uid}-${pane.url}`}
                 ref={(node) => {
                   webviewRef.current = node as WebviewElement | null;
                 }}

@@ -290,7 +290,7 @@ export function SplitGrid({
 
           return (
             <LivePane
-              key={pane.slotIndex}
+              key={pane.uid}
               pane={pane}
               isActive={activeSlotIndex === pane.slotIndex}
               isSolo={isSolo}
