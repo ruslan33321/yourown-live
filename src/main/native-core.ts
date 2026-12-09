@@ -16,11 +16,6 @@ export interface DouyinDecodeResult {
   messages: NativeDanmakuItem[];
 }
 
-export interface NativeKeywordFilterInstance {
-  setKeywords(keywords: string[]): void;
-  isBlocked(text: string): boolean;
-}
-
 export interface LiveHubNativeBinding {
   getCoreInfo(): {
     name: string;
@@ -60,7 +55,6 @@ export interface LiveHubNativeBinding {
   decodeHuyaFrame(buf: Buffer): NativeDanmakuItem[];
   encodeDouyinHb(): Buffer;
   decodeDouyinFrame(buf: Buffer, parseMessages: boolean): DouyinDecodeResult;
-  NativeKeywordFilter: new (keywords: string[]) => NativeKeywordFilterInstance;
 }
 
 let cachedBinding: LiveHubNativeBinding | null | undefined;

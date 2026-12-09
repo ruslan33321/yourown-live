@@ -542,9 +542,10 @@ function setMobileWebContentsFlag(webContentsId: number, isMobile: boolean): voi
 }
 
 function isAllowedSessionPermission(permission: string): boolean {
+  // 'media'（摄像头 / 麦克风 / 扬声器）刻意不放行：应用不做音视频采集，纯播放也不需要该权限。
+  // 任何页面（含广告 iframe、自由网页分屏）都不应静默拿到它。
   return (
     permission === 'fullscreen' ||
-    permission === 'media' ||
     permission === 'mediaKeySystem' ||
     permission === 'pointerLock' ||
     permission === 'clipboard-sanitized-write'
@@ -578,7 +579,7 @@ function configureLiveSession(): void {
   // Narrow Referer/Origin hook by default; widens automatically only while a mobile-mode webview is open
   refreshLiveSessionHeaderHooks(true);
 
-  // Explicitly approve fullscreen, media, DRM (mediaKeySystem), pointerLock & copy-link clipboard write inside webviews
+  // Explicitly approve fullscreen, DRM (mediaKeySystem), pointerLock & copy-link clipboard write inside webviews.
   liveSession.setPermissionCheckHandler((_wc, permission) => isAllowedSessionPermission(permission));
   liveSession.setPermissionRequestHandler((_wc, permission, callback) => {
     callback(isAllowedSessionPermission(permission));

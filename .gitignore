@@ -9,6 +9,12 @@ out/
 crates/livehub-core/target/
 src/native/livehub-core.darwin-*.node
 
+# 预编译原生插件不进仓库：由 `pnpm build:rust` / CI 从 crates/livehub-core 源码产出
+src/native/*.node
+src/native/*.dll
+src/native/*.dylib
+src/native/*.so
+
 # Environment & local secrets
 .env
 .env.*

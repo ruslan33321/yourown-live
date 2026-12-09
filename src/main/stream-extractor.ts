@@ -1,5 +1,4 @@
 import crypto from 'node:crypto';
-import vm from 'node:vm';
 import type { Session } from 'electron';
 import type {
   DirectStreamRequest,
@@ -16,6 +15,7 @@ import {
 } from '../shared/platforms';
 import { recordDiagnostic } from './diagnostics';
 import { probeVerifiedPublicUrl } from './cast-stream-proxy';
+import { disposeDouyuSigner, signDouyuQuery } from './douyu-signer';
 import {
   DOUYIN_WEB_BROWSER_VERSION,
   DOUYIN_WEB_UA,
@@ -1408,17 +1408,16 @@ async function extractBilibili(
   };
 }
 
-// Zero-process sandboxed VM for Douyu ub98484234 signing + pre-compiled Context cache (zero V8 script churn)
+// 斗鱼房间级签名脚本缓存（只缓存脚本文本；执行一律在 sandbox 渲染进程内完成，见 douyu-signer.ts）
 const DOUYU_ENC_CACHE_TTL_MS = 20 * 60 * 1000;
-const MAX_DOUYU_ENC_CONTEXTS = 32;
-const DOUYU_CALL_SCRIPT = new vm.Script('String(ub98484234(__rid, __did, __tt))');
+const MAX_DOUYU_ENC_ENTRIES = 32;
 
-interface DouyuCompiledSigner {
-  ctx: vm.Context;
+interface DouyuEncEntry {
+  code: string;
   expiresAt: number;
 }
 
-const douyuSignerCache = new Map<string, DouyuCompiledSigner>();
+const douyuSignerCache = new Map<string, DouyuEncEntry>();
 
 export function cleanupStreamExtractor(): void {
   douyuSignerCache.clear();
@@ -1426,54 +1425,7 @@ export function cleanupStreamExtractor(): void {
   xhsShortMetaCache.clear();
   xhsEndedRoomCache.clear();
   xhsRateLimitUntil = 0;
-}
-
-function compileDouyuSignerContext(jsCode: string, rid: string): vm.Context | null {
-  try {
-    const sandbox = Object.assign(Object.create(null) as Record<string, unknown>, {
-      __rid: rid,
-      __did: '',
-      __tt: 0,
-      CryptoJS: {
-        MD5: (s: unknown) => ({
-          toString: () => md5(String(s ?? '')),
-        }),
-      },
-    });
-    const ctx = vm.createContext(sandbox);
-    vm.runInContext(jsCode, ctx, { timeout: 500 });
-    return ctx;
-  } catch (err) {
-    recordDiagnostic(
-      'warn',
-      'stream',
-      `[douyu#${rid}] 签名脚本编译异常：${err instanceof Error ? err.message : String(err)}`
-    );
-    return null;
-  }
-}
-
-function runDouyuSignWithContext(
-  ctx: vm.Context,
-  rid: string,
-  did: string,
-  tt: number
-): string {
-  try {
-    const env = ctx as Record<string, unknown>;
-    env.__rid = rid;
-    env.__did = did;
-    env.__tt = tt;
-    const result = DOUYU_CALL_SCRIPT.runInContext(ctx, { timeout: 500 });
-    return String(result || '');
-  } catch (err) {
-    recordDiagnostic(
-      'warn',
-      'stream',
-      `[douyu#${rid}] 签名执行异常：${err instanceof Error ? err.message : String(err)}`
-    );
-    return '';
-  }
+  disposeDouyuSigner();
 }
 
 async function extractDouyu(
@@ -1553,14 +1505,14 @@ async function extractDouyu(
 
   const getDouyuSigner = async (
     forceRefresh = false
-  ): Promise<{ ctx: vm.Context | null; fromCache: boolean }> => {
+  ): Promise<{ code: string | null; fromCache: boolean }> => {
     const now = Date.now();
     const cached = !forceRefresh ? douyuSignerCache.get(rid) : undefined;
     if (cached && now < cached.expiresAt) {
       // Promote MRU
       douyuSignerCache.delete(rid);
       douyuSignerCache.set(rid, cached);
-      return { ctx: cached.ctx, fromCache: true };
+      return { code: cached.code, fromCache: true };
     }
     douyuSignerCache.delete(rid);
     const encRes = await douyuFetchJson<{ data?: Record<string, string> }>(
@@ -1568,22 +1520,19 @@ async function extractDouyu(
     );
     const freshCode = encRes?.data?.[`room${rid}`] || '';
     if (!freshCode) {
-      return { ctx: null, fromCache: false };
+      return { code: null, fromCache: false };
     }
-    const compiledCtx = compileDouyuSignerContext(freshCode, rid);
-    if (compiledCtx) {
-      while (douyuSignerCache.size >= MAX_DOUYU_ENC_CONTEXTS) {
-        const oldestKey = douyuSignerCache.keys().next().value;
-        if (!oldestKey) break;
-        douyuSignerCache.delete(oldestKey);
-      }
-      douyuSignerCache.set(rid, { ctx: compiledCtx, expiresAt: now + DOUYU_ENC_CACHE_TTL_MS });
+    while (douyuSignerCache.size >= MAX_DOUYU_ENC_ENTRIES) {
+      const oldestKey = douyuSignerCache.keys().next().value;
+      if (!oldestKey) break;
+      douyuSignerCache.delete(oldestKey);
     }
-    return { ctx: compiledCtx, fromCache: false };
+    douyuSignerCache.set(rid, { code: freshCode, expiresAt: now + DOUYU_ENC_CACHE_TTL_MS });
+    return { code: freshCode, fromCache: false };
   };
 
-  let { ctx: signerCtx, fromCache: usedCachedEnc } = await getDouyuSigner(false);
-  if (!signerCtx) {
+  let { code: signerCode, fromCache: usedCachedEnc } = await getDouyuSigner(false);
+  if (!signerCode) {
     return {
       ok: false,
       platform: 'douyu',
@@ -1600,7 +1549,7 @@ async function extractDouyu(
   }
 
   const did = cookieDid || '10000000000000000000000000001501';
-  let signQuery = runDouyuSignWithContext(signerCtx, rid, did, Math.floor(Date.now() / 1000));
+  let signQuery = await signDouyuQuery(rid, did, Math.floor(Date.now() / 1000), signerCode);
 
   const targetRate = req.qualityId ?? (req.autoHighestQuality !== false ? '0' : '2');
   const targetCdn = req.lineId || '';
@@ -1633,9 +1582,9 @@ async function extractDouyu(
   if (usedCachedEnc && (!playRes || (playRes.error !== 0 && playRes.error !== -5))) {
     douyuSignerCache.delete(rid);
     const refreshed = await getDouyuSigner(true);
-    if (refreshed.ctx) {
-      signerCtx = refreshed.ctx;
-      signQuery = runDouyuSignWithContext(signerCtx, rid, did, Math.floor(Date.now() / 1000));
+    if (refreshed.code) {
+      signerCode = refreshed.code;
+      signQuery = await signDouyuQuery(rid, did, Math.floor(Date.now() / 1000), signerCode);
       if (signQuery) {
         playRes = await requestDouyuPlay(targetRate);
       }

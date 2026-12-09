@@ -42,6 +42,17 @@ const SINGLE_STREAM_HIGH_WATER_MARK = 4 * 1024 * 1024; // 4 MB write buffer
 let activeDownloadController: AbortController | null = null;
 const activeDownloadReaders = new Set<ReadableStreamDefaultReader<Uint8Array>>();
 let activeDownloadPartPath: string | null = null;
+// 本次会话内通过 SHA-256 校验的更新包（规范化绝对路径）。安装时只允许执行集合内的文件，
+// 避免「下载时校验过、安装时被换掉」以及残留文件被误装。
+const verifiedUpdatePaths = new Set<string>();
+
+function markUpdateVerified(filePath: string): void {
+  verifiedUpdatePaths.add(path.resolve(filePath).toLowerCase());
+}
+
+function isUpdateVerified(filePath: string): boolean {
+  return verifiedUpdatePaths.has(path.resolve(filePath).toLowerCase());
+}
 
 function normalizeVersion(raw: string): string {
   return String(raw || '')
@@ -1096,6 +1107,14 @@ export async function downloadUpdateAsset(
       channel = 'direct';
     }
 
+    // 硬性要求：拿不到官方校验值就拒绝下载。安装包本身未做代码签名，
+    // 「无签名 + 无哈希」等于完全无法验证来源，此时只保留「去 GitHub 手动下载」这条路。
+    if (!expectedSha256) {
+      throw new Error(
+        '该版本未提供官方 SHA-256 校验值，已拒绝自动下载。请点「GitHub 页面」到 Release 页手动下载安装包'
+      );
+    }
+
     const runAttempt = async (attemptChannel: UpdateDownloadChannel) => {
       const endpoint = await resolveDownloadEndpoint(url, attemptChannel, controller.signal);
       recordDiagnostic(
@@ -1222,6 +1241,7 @@ export async function downloadUpdateAsset(
       'system',
       `更新包下载完成：${safeName}（${finalSourceLabel}${verifiedSha256 ? ' · SHA-256 校验通过' : ''}）`
     );
+    if (verifiedSha256) markUpdateVerified(finalPath);
     return { ok: true, filePath: finalPath, verifiedSha256 };
   } catch (err) {
     await fs.unlink(partPath).catch(() => {});
@@ -1278,6 +1298,13 @@ export async function installDownloadedUpdate(
     }
     if (!existsSync(resolvedTarget)) {
       return { ok: false, error: '安装包不存在，请重新下载' };
+    }
+
+    if (!isUpdateVerified(resolvedTarget)) {
+      return {
+        ok: false,
+        error: '该安装包未通过 SHA-256 校验，已拒绝执行。请到 GitHub Release 页面手动下载',
+      };
     }
 
     const lower = resolvedTarget.toLowerCase();
