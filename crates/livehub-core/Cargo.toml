@@ -8,7 +8,7 @@ description = "High-performance Rust native core for YourOwn Live (wire-protocol
 crate-type = ["cdylib"]
 
 [dependencies]
-napi = { version = "2.16", default-features = false, features = ["napi8", "serde-json"] }
+napi = { version = "2.16", default-features = false, features = ["napi8", "serde-json", "tokio_rt"] }
 napi-derive = "2.16"
 flate2 = { version = "1.0", default-features = false, features = ["rust_backend"] }
 brotli = "7.0"
@@ -29,5 +29,7 @@ napi-build = "2.1"
 [profile.release]
 lto = true
 codegen-units = 1
-strip = true
+# strip disabled: `strip = true` produces mis-aligned LINKEDIT on macOS arm64
+# and the resulting .node fails to dlopen ("mis-aligned LINKEDIT string pool").
+strip = false
 opt-level = 3
