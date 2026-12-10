@@ -1,5 +1,6 @@
 pub mod crypto;
 pub mod danmaku;
+pub mod recorder;
 
 use flate2::write::{GzEncoder, ZlibEncoder};
 use flate2::Compression;
