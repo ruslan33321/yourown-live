@@ -124,6 +124,16 @@ test('switching away from a recording pane asks for confirmation', () => {
   assert.ok(src.includes('recordingSwitchConfirm'), 'missing switch-away confirmation state');
 });
 
+test('recording manager exposes a directory usage check', () => {
+  const src = require('node:fs').readFileSync('src/main/recorder-manager.ts', 'utf8');
+  assert.ok(src.includes('getRecordDirUsage'), 'missing directory usage helper');
+});
+
+test('main exposes the recordings usage IPC channel', () => {
+  const src = require('node:fs').readFileSync('src/main/main.ts', 'utf8');
+  assert.ok(src.includes('livehub:recorder-usage'), 'missing usage IPC channel');
+});
+
 test('shared module must not import node builtins', () => {
   const src = require('node:fs').readFileSync('src/shared/recorder.ts', 'utf8');
   assert.ok(!/from 'node:/.test(src), 'shared/recorder.ts must stay renderer-safe');

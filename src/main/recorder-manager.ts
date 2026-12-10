@@ -232,6 +232,33 @@ export async function stopAllRecordings(timeoutMs = 5000): Promise<{ stopped: nu
   return { stopped: results.filter(Boolean).length, timedOut: results.some((r) => r === null) };
 }
 
+/**
+ * Total bytes of `*.mp4` files in the recordings folder. Counting only our own
+ * outputs keeps the number meaningful if the user points us at a shared folder.
+ */
+export async function getRecordDirUsage(): Promise<{ dir: string; totalBytes: number; fileCount: number }> {
+  const dir = getRecordDir();
+  let totalBytes = 0;
+  let fileCount = 0;
+  try {
+    const { readdir, stat } = await import('node:fs/promises');
+    const entries = await readdir(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.mp4')) continue;
+      try {
+        const info = await stat(path.join(dir, entry.name));
+        totalBytes += info.size;
+        fileCount += 1;
+      } catch {
+        // skip unreadable entries
+      }
+    }
+  } catch {
+    // missing/unreadable directory: report zero rather than failing
+  }
+  return { dir, totalBytes, fileCount };
+}
+
 /** Promotes leftover part files left by a crash. */
 export function recoverPendingRecordings(): PendingRecording[] {
   const native = getNativeCore();

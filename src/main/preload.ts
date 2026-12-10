@@ -83,6 +83,7 @@ const api: LiveHubAPI = {
   getRecordingInfo: (paneUid: string) => ipcRenderer.invoke('livehub:recorder-info', paneUid),
   openRecordingDir: () => ipcRenderer.invoke('livehub:recorder-open-dir'),
   recoverPendingRecordings: () => ipcRenderer.invoke('livehub:recorder-recover'),
+  getRecordDirUsage: () => ipcRenderer.invoke('livehub:recorder-usage'),
   getDiagnostics: () => ipcRenderer.invoke('livehub:get-diagnostics'),
   clearDiagnostics: () => ipcRenderer.invoke('livehub:clear-diagnostics'),
   getAppInfo: () => ipcRenderer.invoke('livehub:get-app-info'),

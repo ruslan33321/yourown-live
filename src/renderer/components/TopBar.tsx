@@ -5,6 +5,7 @@ import {
   BarChart3,
   ChevronDown,
   EyeOff,
+  FolderOpen,
   KeyRound,
   MessageSquare,
   MessageSquareOff,
@@ -43,6 +44,9 @@ interface TopBarProps {
   onToggleAutoQuality: () => void;
   onToggleHideGifts: () => void;
   onToggleVolumeNormalize: () => void;
+  onChangeRecordQualityMode: (mode: string) => void;
+  onChangeRecordDiskWarnGb: (gb: number) => void;
+  onOpenRecordingDir: () => void;
   onToggleDanmaku: () => void;
   onChangeDanmakuArea: (area: DanmakuArea) => void;
   onChangeDanmakuOpacity: (opacity: number) => void;
@@ -140,6 +144,9 @@ export function TopBar({
   onToggleAutoQuality,
   onToggleHideGifts,
   onToggleVolumeNormalize,
+  onChangeRecordQualityMode,
+  onChangeRecordDiskWarnGb,
+  onOpenRecordingDir,
   onToggleDanmaku,
   onChangeDanmakuArea,
   onChangeDanmakuOpacity,
@@ -341,6 +348,61 @@ export function TopBar({
                   <span>自动平衡不同主播声音大小</span>
                 </span>
                 <span className={`switch ${settings.volumeNormalize ? 'on' : ''}`} />
+              </button>
+
+              <div className="menu-popover-divider" role="separator" />
+              <div className="menu-popover-title">录制</div>
+
+              <div className="menu-field-row">
+                <span className="menu-switch-text">
+                  <strong>录制画质</strong>
+                  <span>录制时锁定开始录制时的画质</span>
+                </span>
+                <select
+                  className="menu-select"
+                  value={settings.recordQualityMode ?? 'follow'}
+                  onChange={(e) => onChangeRecordQualityMode(e.target.value)}
+                  aria-label="录制画质"
+                >
+                  <option value="follow">跟随当前画质</option>
+                  <option value="blue">蓝光</option>
+                  <option value="original">原画</option>
+                  <option value="hd">超清</option>
+                  <option value="sd">高清</option>
+                </select>
+              </div>
+
+              <div className="menu-field-row">
+                <span className="menu-switch-text">
+                  <strong>占用提醒</strong>
+                  <span>录制目录超过该容量时提醒清理</span>
+                </span>
+                <input
+                  className="menu-number"
+                  type="number"
+                  min={1}
+                  step={1}
+                  value={settings.recordDiskWarnGb ?? 20}
+                  onChange={(e) => onChangeRecordDiskWarnGb(Number(e.target.value))}
+                  aria-label="录制目录占用提醒阈值（GB）"
+                />
+              </div>
+
+              <button
+                type="button"
+                role="menuitem"
+                className="menu-switch-row"
+                onClick={onOpenRecordingDir}
+              >
+                <span className="menu-switch-icon">
+                  <FolderOpen size={15} />
+                </span>
+                <span className="menu-switch-text">
+                  <strong>打开录制文件夹</strong>
+                  <span>
+                    {settings.recordDir?.trim() || '默认：视频 / Your Own Live Recordings'}
+                  </span>
+                </span>
               </button>
             </div>
           )}

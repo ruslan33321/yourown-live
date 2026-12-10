@@ -456,6 +456,12 @@ export interface PendingRecording {
   sizeBytes: number;
 }
 
+export interface RecordDirUsage {
+  dir: string;
+  totalBytes: number;
+  fileCount: number;
+}
+
 export interface WatchStatsSyncSnapshot {
   store: WatchStatsStore;
   readError: string | null;
@@ -605,6 +611,7 @@ export interface LiveHubAPI {
   getRecordingInfo: (paneUid: string) => Promise<RecordingInfo | null>;
   openRecordingDir: () => Promise<boolean>;
   recoverPendingRecordings: () => Promise<PendingRecording[]>;
+  getRecordDirUsage: () => Promise<RecordDirUsage>;
   loadState: () => Promise<PersistedState>;
   saveState: (state: PersistedState) => Promise<number | void>;
   loadWatchStats: () => Promise<WatchStatsLoadResult>;

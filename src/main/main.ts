@@ -62,6 +62,7 @@ import {
   forgetPaneRecording,
   getPaneRecordingInfo,
   getRecordDir,
+  getRecordDirUsage,
   recoverPendingRecordings,
   setRecordDir,
   startPaneRecording,
@@ -2503,6 +2504,11 @@ async function resolveShortLiveInput(
     } catch {
       return false;
     }
+  });
+
+  ipcMain.handle('livehub:recorder-usage', () => {
+    setRecordDir(cachedRecordDir);
+    return getRecordDirUsage();
   });
 
   ipcMain.handle('livehub:recorder-recover', () => {

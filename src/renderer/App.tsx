@@ -40,6 +40,7 @@ import type {
   SplitRatios,
   ThemeMode,
 } from '../shared/types';
+import { applyRecordSetting } from '../shared/recorder-settings';
 import { CastModal } from './components/CastModal';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { LoginModal } from './components/LoginModal';
@@ -668,6 +669,8 @@ export function App() {
    * Switching a pane away from a streamer ends that pane's recording. Ask
    * first, because losing an hour of recording to a misclick is not recoverable.
    */
+  const [recordingStorageNotice, setRecordingStorageNotice] = useState<string | null>(null);
+
   const [recordingSwitchConfirm, setRecordingSwitchConfirm] = useState<{
     slotIndex: number;
     resolve: (ok: boolean) => void;
@@ -691,6 +694,22 @@ export function App() {
     },
     [settings.panes]
   );
+
+  const handleOpenRecordingDir = useCallback(async () => {
+    const [opened, usage] = await Promise.all([
+      window.livehub.openRecordingDir(),
+      window.livehub.getRecordDirUsage(),
+    ]);
+    const limitGb = settings.recordDiskWarnGb ?? 20;
+    const usedGb = usage.totalBytes / (1024 * 1024 * 1024);
+    if (usage.fileCount > 0 && usedGb >= limitGb) {
+      setRecordingStorageNotice(
+        `录制目录已占用 ${usedGb.toFixed(1)} GB（${usage.fileCount} 个文件），超过 ${limitGb} GB 提醒阈值。`
+      );
+    } else if (!opened) {
+      setRecordingStorageNotice('无法打开录制文件夹，请检查录制目录设置。');
+    }
+  }, [settings.recordDiskWarnGb]);
 
   const handleSelectChannelById = useCallback(
     (slotIndex: number, channelId: string) => {
@@ -1728,6 +1747,13 @@ export function App() {
             hideGiftEffects: !prev.hideGiftEffects,
           }))
         }
+        onChangeRecordQualityMode={(mode) =>
+          setSettings((prev) => applyRecordSetting(prev, { key: 'recordQualityMode', value: mode }))
+        }
+        onChangeRecordDiskWarnGb={(gb) =>
+          setSettings((prev) => applyRecordSetting(prev, { key: 'recordDiskWarnGb', value: gb }))
+        }
+        onOpenRecordingDir={() => void handleOpenRecordingDir()}
         onToggleVolumeNormalize={() =>
           setSettings((prev) => ({
             ...prev,
@@ -1887,6 +1913,17 @@ export function App() {
           onClearPlatformCookies={handleClearPlatformCookies}
           onReloadAllPanes={handleReloadAllPanes}
           onImportChannels={handleImportChannels}
+        />
+      )}
+
+      {recordingStorageNotice && (
+        <ConfirmDialog
+          title="录制目录提示"
+          description={recordingStorageNotice}
+          confirmText="知道了"
+          cancelText="关闭"
+          onConfirm={() => setRecordingStorageNotice(null)}
+          onCancel={() => setRecordingStorageNotice(null)}
         />
       )}
 
