@@ -30,7 +30,10 @@ export PATH="/opt/homebrew/opt/llvm/bin:/opt/homebrew/opt/lld/bin:$PATH"
 
 TARGET="x86_64-pc-windows-msvc"
 CRATE_DIR="crates/livehub-core"
-RELEASE_DIR="release"
+# 构建中间产物（win-unpacked 等）留在仓库内，避免污染分发目录
+BUILD_DIR="release"
+# 最终 zip 落到分发目录，与 ycmh 的产物放在一起
+DIST_DIR="${YOL_DIST_DIR:-$HOME/ycmh-dist}"
 
 CLEAN=0
 SKIP_RENDER=0
@@ -49,8 +52,8 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-# 输出目录为空或落在根/家目录时必须挡住，--clean 会 rm -rf 它
-if [ -z "$OUT" ]; then OUT="$RELEASE_DIR"; fi
+# --out 只影响最终 zip 的落点；构建中间目录固定为 $BUILD_DIR
+if [ -z "$OUT" ]; then OUT="$DIST_DIR"; fi
 case "$OUT" in
     "/"|"$HOME"|"$HOME/"|"")
         echo "错误: 输出目录解析为空或落在 HOME，拒绝继续" >&2
@@ -72,7 +75,7 @@ fi
 echo "=== YourOwn Live Windows 交叉打包（macOS -> Windows）==="
 echo "版本:   $VERSION"
 echo "提交:   $HEAD_SHA$DIRTY"
-echo "输出:   $OUT"
+echo "构建:   $BUILD_DIR/win-unpacked"
 if [ "$CLEAN" -eq 1 ]; then echo "模式:   清理后全量构建"; else echo "模式:   增量构建"; fi
 echo ""
 
@@ -146,17 +149,17 @@ echo "  ok $NODE_NAME ($SIZE_KB KB)"
 # ----------------------------------------------------------------------------
 echo ""
 echo "[4/6] electron-builder 打包 win-unpacked..."
-if [ "$CLEAN" -eq 1 ] && [ -d "$OUT/win-unpacked" ]; then
+if [ "$CLEAN" -eq 1 ] && [ -d "$BUILD_DIR/win-unpacked" ]; then
     echo "  清理旧的 win-unpacked..."
-    rm -rf "$OUT/win-unpacked"
+    rm -rf "$BUILD_DIR/win-unpacked"
 fi
 # 走镜像：直连 GitHub 下 Electron Windows 二进制经常超时
 export ELECTRON_MIRROR="https://npmmirror.com/mirrors/electron/"
 export ELECTRON_BUILDER_BINARIES_MIRROR="https://npmmirror.com/mirrors/electron-builder-binaries/"
 # 只要 dir：NSIS 安装包需要 wine 跑 makensis，macOS 上没有
 ./node_modules/.bin/electron-builder --win --dir --x64 --publish never \
-    --config.directories.output="$OUT"
-UNPACKED="$OUT/win-unpacked"
+    --config.directories.output="$BUILD_DIR"
+UNPACKED="$BUILD_DIR/win-unpacked"
 if [ ! -d "$UNPACKED" ]; then
     echo "错误: 未生成 $UNPACKED" >&2
     exit 1
@@ -201,18 +204,22 @@ ZIP_PATH="$OUT/$ZIP_NAME"
 if [ "$NO_ZIP" -eq 1 ]; then
     echo "[6/6] 跳过打包（--no-zip）"
 else
-    echo "[6/6] 打便携 zip..."
+    echo "[6/6] 打便携 zip 到 $OUT..."
     mkdir -p "$OUT"
+    # 先打到构建目录，成功后再移到分发目录，避免中途失败留下半个包
+    TMP_ZIP="$BUILD_DIR/.$ZIP_NAME.tmp"
+    rm -f "$TMP_ZIP"
+    ( cd "$UNPACKED" && zip -qr "$OLDPWD/$TMP_ZIP" . )
     rm -f "$ZIP_PATH"
-    ( cd "$UNPACKED" && zip -qr "$OLDPWD/$ZIP_PATH" . )
+    mv "$TMP_ZIP" "$ZIP_PATH"
     ZIP_MB=$(( $(stat -f%z "$ZIP_PATH") / 1024 / 1024 ))
     echo "  ok $ZIP_NAME (${ZIP_MB} MB)"
 fi
 
 echo ""
 echo "=== 完成 ==="
-echo "目录: $UNPACKED"
-if [ "$NO_ZIP" -eq 0 ]; then echo "压缩: $ZIP_PATH"; fi
+echo "构建: $UNPACKED"
+if [ "$NO_ZIP" -eq 0 ]; then echo "产物: $ZIP_PATH"; fi
 echo ""
 echo "提醒：交叉编译产物无法在本机验证，请在 Windows 上实测启动。"
 echo "      若原生模块异常，可设 LIVEHUB_DISABLE_NATIVE=1 回退到 JS 实现。"
