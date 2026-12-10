@@ -22,7 +22,7 @@ import {
   VolumeX,
   Wand2,
 } from 'lucide-react';
-import { LAYOUT_CONFIGS, PLATFORM_LIST, resolveBossKeyShortcut } from '../../shared/platforms';
+import { LAYOUT_CONFIGS, PLATFORM_LIST, formatBossKeyShortcut } from '../../shared/platforms';
 import type {
   AppSettings,
   AuthStatusMap,
@@ -180,7 +180,7 @@ export function TopBar({
   const danmakuMode: DanmakuMode = settings.danmakuMode ?? 'scroll';
   const danmakuBlockKeywords = settings.danmakuBlockKeywords ?? [];
   const theme: ThemeMode = settings.theme ?? 'light';
-  const bossKeyShortcut = resolveBossKeyShortcut(settings.bossKeyShortcut);
+  const bossKeyShortcut = formatBossKeyShortcut(settings.bossKeyShortcut, window.livehub?.platform);
 
   const areaLabel =
     danmakuMode === 'chat'

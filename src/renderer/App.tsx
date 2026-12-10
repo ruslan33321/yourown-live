@@ -3,6 +3,7 @@ import { ShieldCheck, Tv } from 'lucide-react';
 import { applyCastRemoteCommandToSettings } from '../shared/cast-command';
 import { ensurePaneUids } from '../shared/pane-identity';
 import {
+  DEFAULT_BOSS_KEY_SHORTCUT,
   DEFAULT_GROUPS,
   LAYOUT_CONFIGS,
   PLATFORM_LIST,
@@ -88,7 +89,8 @@ const FALLBACK_SETTINGS: AppSettings = {
   customGroups: [],
   hiddenDefaultGroups: [],
   splitRatios: { col: 50, row: 50 },
-  bossKeyShortcut: 'Alt+X',
+  // Upstream default, plus our pane stable-identity wrapper.
+  bossKeyShortcut: DEFAULT_BOSS_KEY_SHORTCUT,
   panes: ensurePaneUids(
     [0, 1, 2, 3].map((slotIndex) => ({
       slotIndex,
@@ -1449,7 +1451,7 @@ export function App() {
   }, []);
 
   const handleChangeDanmakuSpeed = useCallback((speed: number) => {
-    const clamped = Math.max(0.6, Math.min(1.6, Math.round(speed * 10) / 10));
+    const clamped = Math.max(0.4, Math.min(1.6, Math.round(speed * 10) / 10));
     setSettings((prev) => ({ ...prev, danmakuSpeed: clamped }));
   }, []);
 

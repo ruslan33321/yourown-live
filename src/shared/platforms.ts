@@ -259,6 +259,11 @@ export function resolveBossKeyShortcut(shortcut: unknown): string {
   return DEFAULT_BOSS_KEY_SHORTCUT;
 }
 
+export function formatBossKeyShortcut(shortcut: unknown, platform?: NodeJS.Platform): string {
+  const accelerator = resolveBossKeyShortcut(shortcut);
+  return platform === 'darwin' ? accelerator.replace(/\bAlt(?=\s*\+)/gi, 'Option') : accelerator;
+}
+
 export function getVisibleGroups(
   customGroups: string[] = [],
   hiddenDefaultGroups: string[] = [],

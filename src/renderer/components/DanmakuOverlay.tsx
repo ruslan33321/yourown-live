@@ -1,6 +1,16 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { Globe, KeyRound, Send } from 'lucide-react';
 import {
+  clampDanmakuFontSize,
+  clampDanmakuSpeed,
+  computeDanmakuBaseSpeed,
+  computeDanmakuLineHeight,
+  computeDanmakuMaxLanes,
+  computeEffectiveDanmakuFontSize,
+  reflowBulletsOnResize,
+  stabilizeDanmakuLanes,
+} from '../../shared/danmaku-layout';
+import {
   supportsDirectDanmaku,
   supportsDirectDanmakuSend,
 } from '../../shared/platforms';
@@ -68,10 +78,10 @@ const AREA_RATIO: Record<DanmakuArea, number> = {
   full: 0.9,
 };
 
-const MAX_CANVAS_BULLETS = 90;
+const MAX_CANVAS_BULLETS = 160;
 const MAX_CHAT_MESSAGES = 45;
-const MAX_SPRITE_CACHE = 128;
-const MAX_CANVAS_POOL = 32;
+const MAX_SPRITE_CACHE = 192;
+const MAX_CANVAS_POOL = 48;
 const FONT_FAMILY =
   '-apple-system, BlinkMacSystemFont, "Segoe UI Variable", "PingFang SC", "Microsoft YaHei UI", sans-serif';
 
@@ -195,7 +205,7 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
   area = 'half',
   opacity = 0.85,
   fontSize = 18,
-  fontScale = 1,
+  fontScale,
   speed = 1,
   mode = 'scroll',
   blockKeywords = [],
@@ -210,7 +220,9 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
   const seenIdsRef = useRef<Set<string>>(new Set());
   const rafRef = useRef<number | null>(null);
   const lastFrameRef = useRef<number>(0);
+  const needsRedrawRef = useRef<boolean>(false);
   const sizeRef = useRef<{ w: number; h: number; dpr: number }>({ w: 0, h: 0, dpr: 1 });
+  const bulletLayoutSizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
   const [chatHovered, setChatHovered] = useState(false);
   const [chatMessages, setChatMessages] = useState<DanmakuMessage[]>([]);
@@ -221,10 +233,13 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
   const chatInputRef = useRef<HTMLInputElement | null>(null);
 
   const safeOpacity = Math.max(0.15, Math.min(1, Number.isFinite(opacity) ? opacity : 0.85));
-  const safeScale = Math.max(0.75, Math.min(2.6, Number.isFinite(fontScale) ? fontScale : 1));
-  const baseFont = Math.max(12, Math.min(28, Number.isFinite(fontSize) ? fontSize : 18));
-  const safeFontSize = Math.max(12, Math.min(64, Math.round(baseFont * safeScale)));
-  const safeSpeed = Math.max(0.6, Math.min(1.6, Number.isFinite(speed) ? speed : 1));
+  const explicitFontScale =
+    typeof fontScale === 'number' && Number.isFinite(fontScale)
+      ? Math.max(0.75, Math.min(2.6, fontScale))
+      : undefined;
+  const baseFont = clampDanmakuFontSize(fontSize);
+  const safeFontSize = Math.max(12, Math.min(64, Math.round(baseFont * (explicitFontScale ?? 1))));
+  const safeSpeed = clampDanmakuSpeed(speed);
   const areaRatio = AREA_RATIO[area] ?? AREA_RATIO.half;
 
   const matchers = useMemo(() => compileMatchers(blockKeywords), [blockKeywords]);
@@ -233,6 +248,8 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
 
   const styleRef = useRef({
     safeOpacity,
+    baseFont,
+    explicitFontScale,
     safeFontSize,
     safeSpeed,
     areaRatio,
@@ -244,6 +261,8 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
   });
   styleRef.current = {
     safeOpacity,
+    baseFont,
+    explicitFontScale,
     safeFontSize,
     safeSpeed,
     areaRatio,
@@ -332,6 +351,7 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
       releaseSpriteRef(sp);
     }
     bulletsRef.current = [];
+    bulletLayoutSizeRef.current = { w: 0, h: 0 };
 
     const cache = spriteCacheRef.current;
     for (const entry of cache.values()) {
@@ -343,11 +363,11 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
     cache.clear();
   };
 
-  const computeEffectiveFontSize = (width: number, baseFont: number) => {
-    if (width <= 0) return baseFont;
-    const scale = width < 520 ? Math.max(0.72, width / 560) : 1;
-    return Math.max(11, Math.round(baseFont * scale));
-  };
+  const computeEffectiveFontSize = (
+    width: number,
+    rawBaseFont: number,
+    rawExplicitScale?: number
+  ) => computeEffectiveDanmakuFontSize(width, rawBaseFont, rawExplicitScale);
 
   // Clear stale bullets, cached sprites, mini-chat & seen IDs when switching to a different room/stream
   useEffect(() => {
@@ -383,6 +403,12 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
     }
   }, [enabled]);
 
+  // Release in-flight scroll bullets & offscreen sprites when switching away from scroll mode to mini-chat
+  useEffect(() => {
+    if (mode === 'scroll') return;
+    clearAllBulletsAndSprites();
+  }, [mode]);
+
   // ResizeObserver for high-DPI canvas sizing (always sync actual DOM canvas.width/height on remount!)
   useEffect(() => {
     if (!enabled || mode !== 'scroll') {
@@ -394,9 +420,15 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
 
     const updateSize = () => {
       const rect = canvas.getBoundingClientRect();
+      const rawW = Math.floor(rect.width);
+      const rawH = Math.floor(rect.height);
+      // Ignore 0x0 measurements when pane is hidden via display:none during sibling pane maximize/fullscreen
+      if (rawW <= 0 || rawH <= 0) {
+        return;
+      }
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const w = Math.max(1, Math.floor(rect.width));
-      const h = Math.max(1, Math.floor(rect.height));
+      const w = rawW;
+      const h = rawH;
       const targetW = Math.floor(w * dpr);
       const targetH = Math.floor(h * dpr);
       if (
@@ -406,10 +438,48 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
         canvas.width !== targetW ||
         canvas.height !== targetH
       ) {
+        const prevW = bulletLayoutSizeRef.current.w || sizeRef.current.w;
+        const prevH = bulletLayoutSizeRef.current.h || sizeRef.current.h;
         sizeRef.current = { w, h, dpr };
+        bulletLayoutSizeRef.current = { w, h };
         canvas.width = targetW;
         canvas.height = targetH;
+
+        if (bulletsRef.current.length > 0 && (prevW !== w || prevH !== h)) {
+          const cfg = styleRef.current;
+          const prevEffFont =
+            prevW > 0
+              ? computeEffectiveFontSize(prevW, cfg.baseFont, cfg.explicitFontScale)
+              : computeEffectiveFontSize(w, cfg.baseFont, cfg.explicitFontScale);
+          const nextEffFont = computeEffectiveFontSize(w, cfg.baseFont, cfg.explicitFontScale);
+          const measureCtx = canvas.getContext('2d');
+          if (measureCtx) {
+            measureCtx.font = `600 ${nextEffFont}px ${FONT_FAMILY}`;
+          }
+          const { kept, dropped } = reflowBulletsOnResize(
+            bulletsRef.current,
+            prevW,
+            w,
+            h,
+            prevEffFont,
+            nextEffFont,
+            measureCtx
+              ? (b, fontPx) => {
+                  const hit = spriteCacheRef.current.get(`${fontPx}|${dpr}|${b.color}|${b.text}`);
+                  return hit ? hit.textWidth : Math.ceil(measureCtx.measureText(b.text).width);
+                }
+              : undefined
+          );
+          for (let i = 0; i < dropped.length; i++) {
+            const sp = dropped[i].sprite;
+            dropped[i].sprite = null;
+            releaseSpriteRef(sp);
+          }
+          bulletsRef.current = kept;
+        }
+
         if (bulletsRef.current.length > 0 && !document.hidden && !styleRef.current.isObscured) {
+          needsRedrawRef.current = true;
           ensureLoop.current();
         }
       }
@@ -422,7 +492,7 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
       ro.disconnect();
       sizeRef.current = { w: 0, h: 0, dpr: 1 };
     };
-  }, [enabled, mode, area]);
+  }, [enabled, mode]);
 
   // Start / drive requestAnimationFrame rendering loop for Canvas mode (VSync-divisible FPS cap + LRU sprites)
   const ensureLoop = useRef<() => void>(() => {});
@@ -449,7 +519,11 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
       // - Priority pane (13ms): 60Hz->60fps, 120Hz->60fps, 144Hz->72fps, 240Hz->60fps
       // - Secondary sub-pane (22ms): 60Hz->30fps, 120Hz->40fps, 144Hz->36fps, 240Hz->40fps
       const minIntervalMs = cfg.isPriorityPane ? 13 : 22;
-      if (lastFrameRef.current > 0 && now - lastFrameRef.current < minIntervalMs) {
+      if (
+        !needsRedrawRef.current &&
+        lastFrameRef.current > 0 &&
+        now - lastFrameRef.current < minIntervalMs
+      ) {
         if (!cfg.paused) {
           rafRef.current = window.requestAnimationFrame(tick);
         } else {
@@ -457,6 +531,7 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
         }
         return;
       }
+      needsRedrawRef.current = false;
 
       const dt =
         lastFrameRef.current > 0
@@ -471,9 +546,9 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
         return;
       }
 
-      const effFont = computeEffectiveFontSize(w, cfg.safeFontSize);
-      const lineHeight = Math.round(effFont * 1.42);
-      const maxLanes = Math.max(2, Math.floor((h - 14) / lineHeight));
+      const effFont = computeEffectiveFontSize(w, cfg.baseFont, cfg.explicitFontScale);
+      const lineHeight = computeDanmakuLineHeight(effFont);
+      const maxLanes = computeDanmakuMaxLanes(h, effFont);
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
@@ -481,7 +556,9 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
       ctx.globalAlpha = cfg.safeOpacity;
       const padOffset = Math.ceil(Math.max(2.2, effFont * 0.14)) + 2;
 
-      const alive: CanvasBullet[] = [];
+      const candidates: CanvasBullet[] = [];
+      let anySpriteFontChanged = false;
+
       for (let i = 0; i < list.length; i++) {
         const b = list[i];
         if (!cfg.paused) {
@@ -494,17 +571,38 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
           continue;
         }
 
-        // Rebuild cached sprite only if font size or DPR changed (e.g. pane resized)
+        // Rebuild cached sprite only if font size or DPR changed (e.g. pane resized or fontSize slider moved)
         if (!b.sprite || b.sprite.font !== effFont || b.sprite.dpr !== dpr) {
           const prevSp = b.sprite;
+          const fontChanged = Boolean(prevSp && prevSp.font !== effFont);
           const nextSp = acquireSprite(ctx, b.text, b.color, effFont, dpr);
           b.sprite = nextSp;
           if (nextSp) {
             b.width = nextSp.textWidth;
+            if (fontChanged) {
+              b.speedPxPerSec = computeDanmakuBaseSpeed(w, nextSp.textWidth, effFont);
+              anySpriteFontChanged = true;
+            }
           }
           releaseSpriteRef(prevSp);
         }
 
+        candidates.push(b);
+      }
+
+      let alive = candidates;
+      if (anySpriteFontChanged && candidates.length > 1) {
+        const stabilized = stabilizeDanmakuLanes(candidates, w, h, effFont);
+        for (let i = 0; i < stabilized.dropped.length; i++) {
+          const oldSp = stabilized.dropped[i].sprite;
+          stabilized.dropped[i].sprite = null;
+          releaseSpriteRef(oldSp);
+        }
+        alive = stabilized.kept;
+      }
+
+      for (let i = 0; i < alive.length; i++) {
+        const b = alive[i];
         const y = 8 + b.lane * lineHeight;
         if (b.sprite) {
           ctx.drawImage(
@@ -519,7 +617,6 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
             b.sprite.h
           );
         }
-        alive.push(b);
       }
 
       bulletsRef.current = alive;
@@ -555,6 +652,7 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
     };
 
     if (!document.hidden && bulletsRef.current.length > 0) {
+      needsRedrawRef.current = true;
       ensureLoop.current();
     }
     document.addEventListener('visibilitychange', handleVisibility);
@@ -565,7 +663,18 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
         rafRef.current = null;
       }
     };
-  }, [enabled, mode, paused, isObscured, safeOpacity, safeFontSize, safeSpeed, area]);
+  }, [
+    enabled,
+    mode,
+    paused,
+    isObscured,
+    safeOpacity,
+    baseFont,
+    explicitFontScale,
+    safeFontSize,
+    safeSpeed,
+    area,
+  ]);
 
   // Subscribe via singleton O(1) slot dispatcher (or custom WebSocket subscriber on TV receiver)
   useEffect(() => {
@@ -612,9 +721,8 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
-      const effFont = computeEffectiveFontSize(w, cfg.safeFontSize);
-      const lineHeight = Math.round(effFont * 1.42);
-      const maxLanes = Math.max(2, Math.floor((h - 14) / lineHeight));
+      const effFont = computeEffectiveFontSize(w, cfg.baseFont, cfg.explicitFontScale);
+      const maxLanes = computeDanmakuMaxLanes(h, effFont);
       ctx.font = `600 ${effFont}px ${FONT_FAMILY}`;
 
       const existing = bulletsRef.current;
@@ -628,7 +736,7 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
         const textWidth = cachedEntry
           ? cachedEntry.textWidth
           : Math.ceil(ctx.measureText(msg.text).width);
-        const baseSpeed = Math.max(96, w * 0.14) + Math.min(42, textWidth * 0.12);
+        const baseSpeed = computeDanmakuBaseSpeed(w, textWidth, effFont);
         const spawnX = w + 12 + added * 16;
 
         let chosenLane = -1;
@@ -681,6 +789,7 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
       }
 
       if (added > 0) {
+        bulletLayoutSizeRef.current = { w, h };
         ensureLoop.current();
       }
     });

@@ -233,7 +233,7 @@ export function DirectPlayer({
   danmakuArea = 'half',
   danmakuOpacity = 0.85,
   danmakuFontSize = 18,
-  danmakuFontScale = 1,
+  danmakuFontScale,
   danmakuSpeed = 1,
   danmakuMode = 'scroll',
   danmakuBlockKeywords = [],

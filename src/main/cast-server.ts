@@ -78,6 +78,7 @@ const DEV_PROXY_ALLOW_PREFIXES = [
   '/src/renderer/player/',
   '/src/renderer/styles/',
   '/src/renderer/assets/',
+  '/src/shared/danmaku-layout',
   '/src/shared/platforms',
   '/src/shared/types',
   '/node_modules/',

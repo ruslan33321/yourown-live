@@ -1,5 +1,11 @@
 import { useState } from 'react';
 import { Plus, X } from 'lucide-react';
+import {
+  DANMAKU_FONT_SIZE_MAX,
+  DANMAKU_FONT_SIZE_MIN,
+  DANMAKU_SPEED_MAX,
+  DANMAKU_SPEED_MIN,
+} from '../../shared/danmaku-layout';
 import type { DanmakuArea, DanmakuMode } from '../../shared/types';
 
 export const DANMAKU_AREA_OPTIONS: Array<{ id: DanmakuArea; label: string }> = [
@@ -130,11 +136,11 @@ export function DanmakuSettingsPopover({
         <input
           type="range"
           className="dm-opacity-slider"
-          min={12}
-          max={28}
+          min={DANMAKU_FONT_SIZE_MIN}
+          max={DANMAKU_FONT_SIZE_MAX}
           step={1}
           value={fontSize}
-          style={sliderFill(fontSize, 12, 28)}
+          style={sliderFill(fontSize, DANMAKU_FONT_SIZE_MIN, DANMAKU_FONT_SIZE_MAX)}
           onChange={(e) => onChangeFontSize(Number(e.target.value))}
         />
       </div>
@@ -148,11 +154,15 @@ export function DanmakuSettingsPopover({
           <input
             type="range"
             className="dm-opacity-slider"
-            min={60}
-            max={160}
+            min={Math.round(DANMAKU_SPEED_MIN * 100)}
+            max={Math.round(DANMAKU_SPEED_MAX * 100)}
             step={10}
             value={Math.round(speed * 100)}
-            style={sliderFill(Math.round(speed * 100), 60, 160)}
+            style={sliderFill(
+              Math.round(speed * 100),
+              Math.round(DANMAKU_SPEED_MIN * 100),
+              Math.round(DANMAKU_SPEED_MAX * 100)
+            )}
             onChange={(e) => onChangeSpeed(Number(e.target.value) / 100)}
           />
         </div>

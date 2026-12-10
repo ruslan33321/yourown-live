@@ -13,7 +13,7 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
-import { resolveBossKeyShortcut } from '../../shared/platforms';
+import { formatBossKeyShortcut } from '../../shared/platforms';
 import { renderQrSvg } from '../../shared/qrcode-svg';
 import type { CastConfigPatch, CastServerStatus, PaneSlot } from '../../shared/types';
 
@@ -126,7 +126,7 @@ export function CastModal({
     [status?.pairedDevices]
   );
 
-  const bossLabel = resolveBossKeyShortcut(bossKeyShortcut) || '老板键';
+  const bossLabel = formatBossKeyShortcut(bossKeyShortcut, window.livehub?.platform) || '老板键';
 
   const handleCopy = async (text: string | null, key: 'tv' | 'remote') => {
     if (!text) return;

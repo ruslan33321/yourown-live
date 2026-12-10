@@ -143,7 +143,7 @@ export function applyCastRemoteCommandToSettings(
         next = { ...next, danmakuFontSize: fs };
       }
       if (typeof cmd.danmakuSpeed === 'number' && Number.isFinite(cmd.danmakuSpeed)) {
-        const sp = Math.max(0.6, Math.min(1.6, Math.round(cmd.danmakuSpeed * 10) / 10));
+        const sp = Math.max(0.4, Math.min(1.6, Math.round(cmd.danmakuSpeed * 10) / 10));
         next = { ...next, danmakuSpeed: sp };
       }
       if (cmd.danmakuMode && VALID_MODES.has(cmd.danmakuMode)) {

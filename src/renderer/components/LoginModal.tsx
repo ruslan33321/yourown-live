@@ -12,7 +12,12 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { PLATFORM_LIST, parseBackupChannels } from '../../shared/platforms';
+import {
+  DEFAULT_BOSS_KEY_SHORTCUT,
+  PLATFORM_LIST,
+  formatBossKeyShortcut,
+  parseBackupChannels,
+} from '../../shared/platforms';
 import type {
   AppUpdateCheckResult,
   AuthStatusMap,
@@ -65,13 +70,15 @@ export function LoginModal({
   onReloadAllPanes,
   onImportChannels,
 }: LoginModalProps) {
+  const platform = window.livehub.platform;
+  const shortcutLabel = formatBossKeyShortcut(bossKeyShortcut, platform);
   const [activeTab, setActiveTab] = useState<ModalTab>('auth');
-  const [shortcutInput, setShortcutInput] = useState(bossKeyShortcut);
+  const [shortcutInput, setShortcutInput] = useState(shortcutLabel);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    setShortcutInput(bossKeyShortcut);
-  }, [bossKeyShortcut]);
+    setShortcutInput(shortcutLabel);
+  }, [shortcutLabel]);
   const [logs, setLogs] = useState<DiagnosticLogEntry[]>([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [appInfo, setAppInfo] = useState<{
@@ -113,10 +120,14 @@ export function LoginModal({
 
   const handleSaveShortcut = async () => {
     const trimmed = shortcutInput.trim();
-    const res = await onUpdateBossKey(trimmed);
+    const accelerator = platform === 'darwin'
+      ? trimmed.replace(/\bOption(?=\s*\+)/gi, 'Alt')
+      : trimmed;
+    const res = await onUpdateBossKey(accelerator);
     if (res.ok) {
-      setShortcutInput(trimmed);
-      setStatusMsg(`老板键已更新为 ${trimmed || '已禁用'}`);
+      const label = formatBossKeyShortcut(accelerator, platform);
+      setShortcutInput(label);
+      setStatusMsg(label ? `老板键已更新为 ${label}` : '老板键快捷键已禁用');
     } else {
       setStatusMsg(res.error || '更新失败');
     }
@@ -312,7 +323,7 @@ export function LoginModal({
                 className="text-input"
                 value={shortcutInput}
                 onChange={(e) => setShortcutInput(e.target.value)}
-                placeholder="留空禁用，例如 Alt+X 或 Ctrl+Shift+H"
+                placeholder={`留空禁用，例如 ${formatBossKeyShortcut(DEFAULT_BOSS_KEY_SHORTCUT, platform)} 或 Ctrl+Shift+H`}
               />
               <button className="primary-btn" onClick={() => void handleSaveShortcut()}>
                 应用
@@ -332,7 +343,7 @@ export function LoginModal({
                   <span className="update-settings-badge up-to-date">已是最新版</span>
                 ) : null}
               </div>
-              {window.livehub.platform === 'darwin' ? (
+              {platform === 'darwin' ? (
                 <button
                   type="button"
                   className="icon-btn"
