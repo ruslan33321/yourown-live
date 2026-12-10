@@ -39,6 +39,7 @@ CLEAN=0
 SKIP_RENDER=0
 NO_ZIP=0
 KEEP_FOREIGN=0
+KEEP_RELEASE_ZIPS=0
 OUT=""
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -46,6 +47,7 @@ while [ $# -gt 0 ]; do
         --skip-render)  SKIP_RENDER=1 ;;
         --no-zip)       NO_ZIP=1 ;;
         --keep-foreign) KEEP_FOREIGN=1 ;;
+        --keep-release-zips) KEEP_RELEASE_ZIPS=1 ;;
         --out)          OUT="$2"; shift ;;
         *) echo "未知参数: $1" >&2; exit 1 ;;
     esac
@@ -256,6 +258,29 @@ else
         exit 1
     fi
     echo "  校验: zip 内原生模块均为 Windows 版"
+fi
+
+# ----------------------------------------------------------------------------
+# [7/7] 清理 release/ 里的中间产物
+#     最终 zip 已经挪到分发目录，release/ 里剩下的都是可重建的垃圾：
+#     - 每次构建都会累积的 Portable zip 副本（早期版本会落在 release/）
+#     - NSIS 的 .nsis.7z（本机打不了安装包，那是上次失败留下的）
+#     win-unpacked/ 与 builder-debug.yml 保留，下次构建直接复用，省 1 分钟
+# ----------------------------------------------------------------------------
+echo ""
+echo "[7/7] 清理 $BUILD_DIR 中间产物..."
+CLEANED=0
+if [ "$KEEP_RELEASE_ZIPS" -eq 1 ]; then
+    echo "  跳过（--keep-release-zips）"
+else
+    for f in "$BUILD_DIR"/YourOwn-Live-*-win-x64-Portable*.zip "$BUILD_DIR"/*.nsis.7z; do
+        [ -e "$f" ] || continue
+        SIZE_MB=$(( $(stat -f%z "$f") / 1024 / 1024 ))
+        rm -f "$f"
+        echo "  移除 $(basename "$f") (${SIZE_MB} MB)"
+        CLEANED=$((CLEANED + 1))
+    done
+    if [ "$CLEANED" -eq 0 ]; then echo "  无需清理"; fi
 fi
 
 echo ""
