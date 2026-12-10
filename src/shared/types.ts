@@ -410,6 +410,46 @@ export interface ActiveWatchPanePayload {
   solo?: boolean;
 }
 
+/** Input for starting a recording on one pane. */
+export interface StartRecordingInput {
+  /** Stable pane identity; never the slot index. */
+  paneUid: string;
+  platform: PlatformId;
+  /** Human-readable streamer name, used in the file name. */
+  title: string;
+  url: string;
+  fallbackUrl?: string;
+  referer?: string;
+}
+
+export type StartRecordingResult =
+  | { ok: true; recordingId: string; filePath: string }
+  | { ok: false; error: string };
+
+/** Result reported once a recording has been finalized on disk. */
+export interface RecordingStopResult {
+  filePath: string;
+  durationMs: number;
+  bytes: number;
+  interrupted: boolean;
+  codec: string;
+}
+
+export interface RecordingInfo {
+  paneUid: string;
+  recordingId: string;
+  startedAt: number;
+  state: 'recording' | 'stopping' | 'stopped' | 'failed';
+  durationMs: number;
+  bytes: number;
+  lastError?: string;
+}
+
+export interface PendingRecording {
+  filePath: string;
+  sizeBytes: number;
+}
+
 export interface WatchStatsSyncSnapshot {
   store: WatchStatsStore;
   readError: string | null;

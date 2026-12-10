@@ -55,6 +55,43 @@ export interface LiveHubNativeBinding {
   decodeHuyaFrame(buf: Buffer): NativeDanmakuItem[];
   encodeDouyinHb(): Buffer;
   decodeDouyinFrame(buf: Buffer, parseMessages: boolean): DouyinDecodeResult;
+  startRecording(opts: NativeRecordOptions): Promise<void>;
+  stopRecording(id: string): void;
+  awaitRecordingFinalized(id: string, timeoutMs?: number): Promise<NativeRecordingResult | null>;
+  isRecordingActive(id: string): boolean;
+  getRecordingStatus(id: string): NativeRecordingStatus | null;
+  recoverPendingRecordings(dir: string): NativePendingRecording[];
+}
+
+export interface NativeRecordOptions {
+  id: string;
+  url: string;
+  fallbackUrl?: string | null;
+  referer: string;
+  userAgent: string;
+  cookie?: string | null;
+  outputDir: string;
+  fileName: string;
+}
+
+export interface NativeRecordingResult {
+  filePath: string;
+  durationMs: number;
+  bytes: number;
+  interrupted: boolean;
+  codec: string;
+}
+
+export interface NativeRecordingStatus {
+  state: string;
+  durationMs: number;
+  bytes: number;
+  lastError?: string | null;
+}
+
+export interface NativePendingRecording {
+  filePath: string;
+  sizeBytes: number;
 }
 
 let cachedBinding: LiveHubNativeBinding | null | undefined;

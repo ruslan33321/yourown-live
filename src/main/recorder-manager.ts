@@ -1,0 +1,251 @@
+/**
+ * Owns recording state in the main process: one recording per pane identity,
+ * cookie injection for anti-leech CDNs, and file naming on disk.
+ */
+
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import { app, session } from 'electron';
+import { LIVEHUB_PARTITION } from './constants';
+import { getNativeCore } from './native-core';
+import {
+  buildRecordingFileName,
+  resolveRecordDir,
+} from '../shared/recorder';
+import type {
+  PlatformId,
+  PendingRecording,
+  RecordingInfo,
+  RecordingStopResult,
+  StartRecordingInput,
+  StartRecordingResult,
+} from '../shared/types';
+
+interface PaneRecording {
+  recordingId: string;
+  startedAt: number;
+  platform: PlatformId;
+  title: string;
+  filePath: string;
+  state: 'recording' | 'stopping' | 'stopped' | 'failed';
+  lastError?: string;
+}
+
+const recordings = new Map<string /* paneUid */, PaneRecording>();
+
+let configuredRecordDir: string | undefined;
+
+/** Called when settings load or change so new recordings land in the right place. */
+export function setRecordDir(dir: string | undefined): void {
+  configuredRecordDir = dir;
+}
+
+export function getRecordDir(): string {
+  return resolveRecordDir(configuredRecordDir, app.getPath('videos'));
+}
+
+/**
+ * Cookies are required because the Rust HTTP stack never passes through
+ * Electron's `webRequest.onBeforeSendHeaders` hook, so anti-leech headers and
+ * login state must be carried explicitly.
+ */
+export async function collectCookiesForUrl(url: string): Promise<string> {
+  let host: string;
+  try {
+    host = new URL(url).hostname;
+  } catch {
+    return '';
+  }
+
+  // Match the registrable domain and its subdomains (live.douyin.com -> douyin.com).
+  const parts = host.split('.');
+  const domain = parts.length > 2 ? parts.slice(-2).join('.') : host;
+
+  try {
+    const liveSession = session.fromPartition(LIVEHUB_PARTITION);
+    const cookies = await liveSession.cookies.get({ domain });
+    return cookies.map((c) => `${c.name}=${c.value}`).join('; ');
+  } catch {
+    return '';
+  }
+}
+
+function uniqueTarget(dir: string, fileName: string): { fileName: string; filePath: string } {
+  const stem = fileName.endsWith('.mp4') ? fileName.slice(0, -4) : fileName;
+  for (let n = 1; n < 1000; n += 1) {
+    const candidate = n === 1 ? `${stem}.mp4` : `${stem}_${n}.mp4`;
+    const full = path.join(dir, candidate);
+    const partFull = path.join(dir, `${candidate.slice(0, -4)}__rec.part`);
+    if (!existsSync(full) && !existsSync(partFull)) {
+      return { fileName: candidate, filePath: full };
+    }
+  }
+  const fallback = `${stem}_${Date.now()}.mp4`;
+  return { fileName: fallback, filePath: path.join(dir, fallback) };
+}
+
+/** True when this pane is currently recording (or finishing up). */
+export function isPaneRecording(paneUid: string): boolean {
+  const rec = recordings.get(paneUid);
+  return Boolean(rec && rec.state !== 'stopped' && rec.state !== 'failed');
+}
+
+export async function startPaneRecording(input: StartRecordingInput): Promise<StartRecordingResult> {
+  const native = getNativeCore();
+  if (!native || typeof native.startRecording !== 'function') {
+    return { ok: false, error: '未检测到支持录制的 Rust 原生核心' };
+  }
+
+  if (isPaneRecording(input.paneUid)) {
+    return { ok: false, error: '该分屏正在录制中' };
+  }
+
+  const dir = getRecordDir();
+  const baseName = buildRecordingFileName(input.platform, input.title, new Date());
+  const { fileName, filePath } = uniqueTarget(dir, baseName);
+  const recordingId = `${input.paneUid}:${Date.now()}`;
+  const cookie = await collectCookiesForUrl(input.url);
+
+  try {
+    await native.startRecording({
+      id: recordingId,
+      url: input.url,
+      fallbackUrl: input.fallbackUrl ?? null,
+      referer: input.referer ?? '',
+      userAgent: '',
+      cookie,
+      outputDir: dir,
+      fileName,
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { ok: false, error: message };
+  }
+
+  recordings.set(input.paneUid, {
+    recordingId,
+    startedAt: Date.now(),
+    platform: input.platform,
+    title: input.title,
+    filePath,
+    state: 'recording',
+  });
+
+  return { ok: true, recordingId, filePath };
+}
+
+/** Signals a stop; returns immediately so the UI never blocks. */
+export function stopPaneRecording(paneUid: string): boolean {
+  const rec = recordings.get(paneUid);
+  if (!rec || rec.state !== 'recording') {
+    return false;
+  }
+  const native = getNativeCore();
+  if (!native) {
+    rec.state = 'failed';
+    rec.lastError = 'Rust 原生核心不可用';
+    return false;
+  }
+  try {
+    native.stopRecording(rec.recordingId);
+    rec.state = 'stopping';
+    return true;
+  } catch (error) {
+    rec.state = 'failed';
+    rec.lastError = error instanceof Error ? error.message : String(error);
+    return false;
+  }
+}
+
+/** Waits for the finalize step and reports the finished file. */
+export async function awaitPaneRecording(
+  paneUid: string,
+  timeoutMs = 10_000
+): Promise<RecordingStopResult | null> {
+  const rec = recordings.get(paneUid);
+  if (!rec) {
+    return null;
+  }
+  const native = getNativeCore();
+  if (!native) {
+    return null;
+  }
+
+  try {
+    const result = await native.awaitRecordingFinalized(rec.recordingId, timeoutMs);
+    if (!result) {
+      return null;
+    }
+    rec.state = 'stopped';
+    return {
+      filePath: result.filePath,
+      durationMs: result.durationMs,
+      bytes: result.bytes,
+      interrupted: result.interrupted,
+      codec: result.codec,
+    };
+  } catch (error) {
+    rec.state = 'failed';
+    rec.lastError = error instanceof Error ? error.message : String(error);
+    return null;
+  }
+}
+
+export function getPaneRecordingInfo(paneUid: string): RecordingInfo | null {
+  const rec = recordings.get(paneUid);
+  if (!rec) {
+    return null;
+  }
+  const native = getNativeCore();
+  const status = native?.getRecordingStatus?.(rec.recordingId) ?? null;
+  return {
+    paneUid,
+    recordingId: rec.recordingId,
+    startedAt: rec.startedAt,
+    state: rec.state,
+    durationMs: status?.durationMs ?? (rec.state === 'recording' ? Date.now() - rec.startedAt : 0),
+    bytes: status?.bytes ?? 0,
+    lastError: status?.lastError ?? rec.lastError,
+  };
+}
+
+/** Clears the pane entry after the UI has consumed the result. */
+export function forgetPaneRecording(paneUid: string): void {
+  const rec = recordings.get(paneUid);
+  if (rec && rec.state !== 'recording' && rec.state !== 'stopping') {
+    recordings.delete(paneUid);
+  }
+}
+
+/** Stops every active recording and waits briefly, used on app quit. */
+export async function stopAllRecordings(timeoutMs = 5000): Promise<{ stopped: number; timedOut: boolean }> {
+  const active = [...recordings.entries()].filter(([, r]) => r.state === 'recording');
+  if (active.length === 0) {
+    return { stopped: 0, timedOut: false };
+  }
+  for (const [paneUid] of active) {
+    stopPaneRecording(paneUid);
+  }
+  const results = await Promise.all(
+    active.map(([paneUid]) => awaitPaneRecording(paneUid, timeoutMs))
+  );
+  return { stopped: results.filter(Boolean).length, timedOut: results.some((r) => r === null) };
+}
+
+/** Promotes leftover part files left by a crash. */
+export function recoverPendingRecordings(): PendingRecording[] {
+  const native = getNativeCore();
+  if (!native?.recoverPendingRecordings) {
+    return [];
+  }
+  try {
+    return native.recoverPendingRecordings(getRecordDir());
+  } catch {
+    return [];
+  }
+}
+
+/** Test hook: clears in-memory pane state. */
+export function __resetRecordingsForTests(): void {
+  recordings.clear();
+}

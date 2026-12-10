@@ -1,0 +1,61 @@
+/**
+ * Recording helpers shared by the main process and the renderer.
+ *
+ * This module must stay free of Node builtins (no `node:path`, no `fs`) because
+ * the renderer imports it under `nodeIntegration: false`.
+ */
+
+/** Extension for finished recordings; the in-progress marker is `__rec.part`. */
+export const RECORD_FILE_SUFFIX = '.mp4';
+
+/** Fallback title when a stream has no usable name. */
+export const UNNAMED_FALLBACK = '未命名';
+
+/** Default subdirectory under the user's Videos folder. */
+export const DEFAULT_RECORD_SUBDIR = 'Your Own Live Recordings';
+
+const RESERVED_CHARS = /[/\\:*?"<>|]/g;
+
+/**
+ * Makes a string safe to embed in a file name on Windows, macOS and Linux.
+ * Reserved characters collapse into a single underscore; leading/trailing
+ * whitespace and trailing dots are removed (Windows rejects those).
+ */
+export function sanitizeFileNamePart(raw: string): string {
+  const collapsed = String(raw ?? '')
+    .replace(RESERVED_CHARS, '_')
+    .replace(/_+/g, '_')
+    .trim()
+    .replace(/[.\s]+$/, '')
+    .replace(/^[.\s]+/, '');
+  return collapsed || UNNAMED_FALLBACK;
+}
+
+function pad2(n: number): string {
+  return n < 10 ? `0${n}` : String(n);
+}
+
+/**
+ * Builds `{platform}_{title}_{yyyyMMdd_HHmmss}.mp4` using local time, which is
+ * what a person browsing their recordings folder expects.
+ */
+export function buildRecordingFileName(platform: string, title: string, at: Date): string {
+  const yyyy = at.getFullYear();
+  const stamp =
+    `${yyyy}${pad2(at.getMonth() + 1)}${pad2(at.getDate())}_` +
+    `${pad2(at.getHours())}${pad2(at.getMinutes())}${pad2(at.getSeconds())}`;
+  return `${sanitizeFileNamePart(platform)}_${sanitizeFileNamePart(title)}_${stamp}${RECORD_FILE_SUFFIX}`;
+}
+
+/**
+ * Picks the recording directory. Paths are joined with `/` and Windows
+ * separators are normalized, so this works identically in both processes.
+ */
+export function resolveRecordDir(configured: string | undefined, videosDir: string): string {
+  const trimmed = (configured ?? '').trim().replace(/\\/g, '/');
+  if (trimmed) {
+    return trimmed.replace(/\/+$/, '');
+  }
+  const base = String(videosDir ?? '').replace(/\\/g, '/').replace(/\/+$/, '');
+  return `${base}/${DEFAULT_RECORD_SUBDIR}`;
+}

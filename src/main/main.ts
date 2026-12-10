@@ -54,6 +54,7 @@ import type {
 } from '../shared/types';
 import { WatchStatsTracker } from '../shared/watch-stats-tracker';
 import { CastServer } from './cast-server';
+import { LIVEHUB_PARTITION as LIVEHUB_PARTITION_SHARED } from './constants';
 import { WatchStatsDiskPersistence } from './watch-stats-persistence';
 import {
   checkLiveStatuses,
@@ -97,7 +98,8 @@ app.commandLine.appendSwitch('disable-background-timer-throttling');
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 
-const LIVEHUB_PARTITION = 'persist:livehub';
+// Single source of truth lives in ./constants so the recorder can import it too.
+const LIVEHUB_PARTITION = LIVEHUB_PARTITION_SHARED;
 const isMac = process.platform === 'darwin';
 const DEFAULT_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36 Edg/136.0.0.0';
