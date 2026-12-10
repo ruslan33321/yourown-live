@@ -62,6 +62,42 @@ test('record dir normalizes windows separators', () => {
   assert.equal(resolveRecordDir('C:\\Users\\x\\rec', 'D:\\Videos'), 'C:/Users/x/rec');
 });
 
+test('preload exposes the recording api surface', () => {
+  const src = require('node:fs').readFileSync('src/main/preload.ts', 'utf8');
+  for (const name of [
+    'startPaneRecording',
+    'stopPaneRecording',
+    'awaitPaneRecording',
+    'getRecordingInfo',
+    'openRecordingDir',
+    'recoverPendingRecordings',
+  ]) {
+    assert.ok(src.includes(name), `preload missing ${name}`);
+  }
+});
+
+test('main registers every recording IPC channel', () => {
+  const src = require('node:fs').readFileSync('src/main/main.ts', 'utf8');
+  for (const ch of [
+    'livehub:recorder-start',
+    'livehub:recorder-stop',
+    'livehub:recorder-await',
+    'livehub:recorder-info',
+    'livehub:recorder-open-dir',
+    'livehub:recorder-recover',
+  ]) {
+    assert.ok(src.includes(ch), `main.ts missing ${ch}`);
+  }
+});
+
+test('quit path drains active recordings', () => {
+  const src = require('node:fs').readFileSync('src/main/main.ts', 'utf8');
+  assert.ok(
+    src.includes('stopAllRecordings'),
+    'shutdown must stop active recordings before exit'
+  );
+});
+
 test('shared module must not import node builtins', () => {
   const src = require('node:fs').readFileSync('src/shared/recorder.ts', 'utf8');
   assert.ok(!/from 'node:/.test(src), 'shared/recorder.ts must stay renderer-safe');

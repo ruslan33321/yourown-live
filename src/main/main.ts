@@ -9,6 +9,7 @@ import {
   nativeImage,
   screen,
   session,
+  shell,
   Tray,
   webContents,
 } from 'electron';
@@ -47,6 +48,7 @@ import type {
   PersistedState,
   PlatformId,
   ResolvedLiveInput,
+  StartRecordingInput,
   UpdateDownloadOptions,
   WatchStatsSaveOptions,
   WatchStatsStore,
@@ -55,6 +57,17 @@ import type {
 import { WatchStatsTracker } from '../shared/watch-stats-tracker';
 import { CastServer } from './cast-server';
 import { LIVEHUB_PARTITION as LIVEHUB_PARTITION_SHARED } from './constants';
+import {
+  awaitPaneRecording,
+  forgetPaneRecording,
+  getPaneRecordingInfo,
+  getRecordDir,
+  recoverPendingRecordings,
+  setRecordDir,
+  startPaneRecording,
+  stopAllRecordings,
+  stopPaneRecording,
+} from './recorder-manager';
 import { WatchStatsDiskPersistence } from './watch-stats-persistence';
 import {
   checkLiveStatuses,
@@ -100,6 +113,9 @@ app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 
 // Single source of truth lives in ./constants so the recorder can import it too.
 const LIVEHUB_PARTITION = LIVEHUB_PARTITION_SHARED;
+
+/** Recording directory from persisted settings; refreshed when settings load. */
+let cachedRecordDir: string | undefined;
 const isMac = process.platform === 'darwin';
 const DEFAULT_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36 Edg/136.0.0.0';
@@ -1054,6 +1070,14 @@ async function shutdownAndExit(): Promise<void> {
   isQuitting = true;
   void cancelActiveUpdateDownload();
 
+  // Finish any active recording so the file is finalized rather than left as
+  // a part file. Bounded so a wedged writer cannot block quitting forever.
+  try {
+    await stopAllRecordings(5000);
+  } catch {
+    // best effort: startup recovery handles anything left behind
+  }
+
   if (boundsSaveTimer) {
     clearTimeout(boundsSaveTimer);
     boundsSaveTimer = null;
@@ -1803,10 +1827,17 @@ app.whenReady().then(async () => {
     },
   });
 
-  ipcMain.handle('livehub:load-state', async () => loadPersistedState());
-  ipcMain.handle('livehub:save-state', async (_event, state: PersistedState) =>
-    savePersistedStateFromDesktop(state)
-  );
+  ipcMain.handle('livehub:load-state', async () => {
+    const state = await loadPersistedState();
+    cachedRecordDir = state.settings.recordDir;
+    setRecordDir(cachedRecordDir);
+    return state;
+  });
+  ipcMain.handle('livehub:save-state', async (_event, state: PersistedState) => {
+    cachedRecordDir = state.settings.recordDir;
+    setRecordDir(cachedRecordDir);
+    return savePersistedStateFromDesktop(state);
+  });
   ipcMain.handle('livehub:load-watch-stats', async () => watchStatsPersistence.load());
   ipcMain.handle(
     'livehub:save-watch-stats',
@@ -2436,6 +2467,47 @@ async function resolveShortLiveInput(
     } catch {
       // Ignore on unsupported platforms
     }
+  });
+
+
+  // ---- Recording -----------------------------------------------------------
+  ipcMain.handle('livehub:recorder-start', async (_event, input: StartRecordingInput) => {
+    setRecordDir(cachedRecordDir);
+    return startPaneRecording(input);
+  });
+
+  ipcMain.handle('livehub:recorder-stop', (_event, paneUid: string) => {
+    return { accepted: stopPaneRecording(paneUid) };
+  });
+
+  ipcMain.handle(
+    'livehub:recorder-await',
+    async (_event, paneUid: string, timeoutMs?: number) => {
+      const result = await awaitPaneRecording(paneUid, timeoutMs);
+      forgetPaneRecording(paneUid);
+      return result;
+    }
+  );
+
+  ipcMain.handle('livehub:recorder-info', (_event, paneUid: string) => {
+    return getPaneRecordingInfo(paneUid);
+  });
+
+  ipcMain.handle('livehub:recorder-open-dir', async () => {
+    setRecordDir(cachedRecordDir);
+    const dir = getRecordDir();
+    try {
+      await fs.mkdir(dir, { recursive: true });
+      const err = await shell.openPath(dir);
+      return err === '';
+    } catch {
+      return false;
+    }
+  });
+
+  ipcMain.handle('livehub:recorder-recover', () => {
+    setRecordDir(cachedRecordDir);
+    return recoverPendingRecordings();
   });
 
   ipcMain.handle('livehub:copy-screenshot', async (_event, dataUrl: string) => {

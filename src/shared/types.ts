@@ -117,6 +117,12 @@ export interface AppSettings {
   castLocalSuspend?: boolean;
   castDanmakuScale?: number;
   castBossNoticeAcked?: boolean;
+  /** Directory for recorded streams; empty means the default Videos subfolder. */
+  recordDir?: string;
+  /** 'follow' records the pane's current quality; otherwise a quality id. */
+  recordQualityMode?: string;
+  /** Warn once the recordings folder exceeds this many gigabytes. */
+  recordDiskWarnGb?: number;
   panes: PaneSlot[];
 }
 
@@ -589,6 +595,16 @@ export interface CastServerStatus {
 
 export interface LiveHubAPI {
   platform: NodeJS.Platform;
+  startPaneRecording: (input: StartRecordingInput) => Promise<StartRecordingResult>;
+  /** Signals a stop; returns immediately. Follow with `awaitPaneRecording`. */
+  stopPaneRecording: (paneUid: string) => Promise<{ accepted: boolean }>;
+  awaitPaneRecording: (
+    paneUid: string,
+    timeoutMs?: number
+  ) => Promise<RecordingStopResult | null>;
+  getRecordingInfo: (paneUid: string) => Promise<RecordingInfo | null>;
+  openRecordingDir: () => Promise<boolean>;
+  recoverPendingRecordings: () => Promise<PendingRecording[]>;
   loadState: () => Promise<PersistedState>;
   saveState: (state: PersistedState) => Promise<number | void>;
   loadWatchStats: () => Promise<WatchStatsLoadResult>;

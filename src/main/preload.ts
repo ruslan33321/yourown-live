@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type {
   ActiveWatchPanePayload,
   AuthStatusMap,
+  StartRecordingInput,
   CastConfigPatch,
   CastRemoteControlCommand,
   CastServerStatus,
@@ -74,6 +75,14 @@ const api: LiveHubAPI = {
     ipcRenderer.invoke('livehub:send-danmaku', platform, roomId, text),
   setWindowTheme: (isDark: boolean) => ipcRenderer.invoke('livehub:set-window-theme', isDark),
   copyScreenshot: (dataUrl: string) => ipcRenderer.invoke('livehub:copy-screenshot', dataUrl),
+  startPaneRecording: (input: StartRecordingInput) =>
+    ipcRenderer.invoke('livehub:recorder-start', input),
+  stopPaneRecording: (paneUid: string) => ipcRenderer.invoke('livehub:recorder-stop', paneUid),
+  awaitPaneRecording: (paneUid: string, timeoutMs?: number) =>
+    ipcRenderer.invoke('livehub:recorder-await', paneUid, timeoutMs),
+  getRecordingInfo: (paneUid: string) => ipcRenderer.invoke('livehub:recorder-info', paneUid),
+  openRecordingDir: () => ipcRenderer.invoke('livehub:recorder-open-dir'),
+  recoverPendingRecordings: () => ipcRenderer.invoke('livehub:recorder-recover'),
   getDiagnostics: () => ipcRenderer.invoke('livehub:get-diagnostics'),
   clearDiagnostics: () => ipcRenderer.invoke('livehub:clear-diagnostics'),
   getAppInfo: () => ipcRenderer.invoke('livehub:get-app-info'),
