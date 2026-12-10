@@ -16,7 +16,9 @@ import {
   PowerOff,
   RefreshCw,
   SlidersHorizontal,
+  Circle,
   Smartphone,
+  Square,
   Tv,
   Volume2,
   VolumeX,
@@ -476,6 +478,12 @@ export const LivePane = memo(function LivePane({
   });
   const [probing, setProbing] = useState(false);
   const [paneHint, setPaneHint] = useState<string | null>(null);
+  const [recording, setRecording] = useState<{
+    active: boolean;
+    startedAt: number;
+    stopped: boolean;
+  }>({ active: false, startedAt: 0, stopped: false });
+  const [recordElapsedMs, setRecordElapsedMs] = useState(0);
   const [directStream, setDirectStream] = useState<DirectStreamResult | null>(null);
   const [directReloadTick, setDirectReloadTick] = useState(0);
   const [directStreamSeq, setDirectStreamSeq] = useState(0);
@@ -1961,7 +1969,112 @@ export const LivePane = memo(function LivePane({
     }, 1100);
   };
 
+
+  // ---- Recording -----------------------------------------------------------
+  const recordingPaneUid = pane.uid;
+
+  useEffect(() => {
+    if (!recording.active) {
+      setRecordElapsedMs(0);
+      return;
+    }
+    const tick = () => setRecordElapsedMs(Date.now() - recording.startedAt);
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [recording.active, recording.startedAt]);
+
+  const stopRecordingForPane = useCallback(
+    async (reason?: string) => {
+      if (!recording.active) return;
+      await window.livehub.stopPaneRecording(recordingPaneUid);
+      const result = await window.livehub.awaitPaneRecording(recordingPaneUid, 5000);
+      setRecording({ active: false, startedAt: 0, stopped: true });
+      if (result) {
+        const secs = Math.max(0, Math.round(result.durationMs / 1000));
+        const mm = Math.floor(secs / 60);
+        const ss = secs % 60;
+        showTempHint(
+          reason
+            ? `${reason}，已保存 ${mm}:${String(ss).padStart(2, '0')} 到 ${result.filePath}`
+            : `录制已保存（${mm}:${String(ss).padStart(2, '0')}）：${result.filePath}`,
+          6000
+        );
+      } else {
+        showTempHint(reason ? `${reason}，录制已结束` : '录制已结束', 5000);
+      }
+    },
+    [recording.active, recordingPaneUid, showTempHint]
+  );
+
+  const handleToggleRecording = useCallback(async () => {
+    if (recording.active) {
+      await stopRecordingForPane();
+      return;
+    }
+    if (!pane.platform || !isLivePlatform(pane.platform)) {
+      showTempHint('当前分屏不是直播平台，无法录制');
+      return;
+    }
+    if (!directStream) {
+      showTempHint('画面尚未就绪，暂无法录制');
+      return;
+    }
+    if (!directStream.flvUrl) {
+      showTempHint('当前源为 HLS，暂不支持录制');
+      return;
+    }
+
+    const res = await window.livehub.startPaneRecording({
+      paneUid: recordingPaneUid,
+      platform: pane.platform,
+      title: pane.title || '未命名',
+      url: directStream.flvUrl,
+      fallbackUrl: directStream.flvFallbackUrl,
+      referer: directStream.referer,
+    });
+    if (!res.ok) {
+      showTempHint(`录制启动失败：${res.error}`, 5000);
+      return;
+    }
+    setRecording({ active: true, startedAt: Date.now(), stopped: false });
+    showTempHint('已开始录制该分屏的纯净流');
+  }, [
+    recording.active,
+    stopRecordingForPane,
+    pane.platform,
+    pane.title,
+    directStream,
+    recordingPaneUid,
+    showTempHint,
+  ]);
+
+  // The demuxer only understands FLV. If the player falls back to HLS while a
+  // recording is running, stop it explicitly instead of writing garbage.
+  const hlsActive = useMemo(() => {
+    if (!directStream) return false;
+    const hasFlv = Boolean(directStream.flvUrl || directStream.flvFallbackUrl);
+    return !hasFlv && Boolean(directStream.hlsUrl);
+  }, [directStream]);
+
+  useEffect(() => {
+    if (recording.active && hlsActive) {
+      void stopRecordingForPane('当前源已切换为 HLS，录制已停止');
+    }
+  }, [recording.active, hlsActive, stopRecordingForPane]);
+
+  const formatRecordElapsed = (ms: number): string => {
+    const total = Math.max(0, Math.floor(ms / 1000));
+    const mm = Math.floor(total / 60);
+    const ss = total % 60;
+    return `${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+  };
+
   const handleSelectQuality = (labelOrId: string) => {
+    if (recording.active) {
+      showTempHint('录制中，画质已锁定为开始录制时的画质');
+      return;
+    }
     const chosen = streamOptions.qualities.find((q) => q.id === labelOrId);
     if (chosen?.locked && !isPlatformLoggedIn && isLivePlatform(pane.platform)) {
       showTempHint(`「${chosen.label}」需登录${platformMeta?.shortName || ''}账号后解锁，正在打开登录...`);
@@ -2517,6 +2630,26 @@ export const LivePane = memo(function LivePane({
                   </option>
                 ))}
               </select>
+            )}
+
+            {pane.url && isLivePlatform(pane.platform) && (
+              <button
+                className={`pane-btn record-btn ${recording.active ? 'is-recording' : ''}`}
+                onClick={() => void handleToggleRecording()}
+                title={
+                  recording.active
+                    ? `停止录制（已录 ${formatRecordElapsed(recordElapsedMs)}）`
+                    : '开始录制该分屏的纯净流（原样保存为 MP4）'
+                }
+                aria-pressed={recording.active}
+              >
+                {recording.active ? <Square size={12} /> : <Circle size={12} />}
+                <span>
+                  {recording.active
+                    ? `停止录制 ${formatRecordElapsed(recordElapsedMs)}`
+                    : '开始录制'}
+                </span>
+              </button>
             )}
 
             {pane.url && (

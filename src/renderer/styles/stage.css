@@ -278,6 +278,31 @@
   border-color: rgba(255, 120, 140, 0.45);
 }
 
+/* Recording: active state pulses so it reads at a glance across the room. */
+.pane-btn.record-btn.is-recording {
+  color: #ffd9df;
+  background: rgba(255, 61, 94, 0.42);
+  border-color: rgba(255, 120, 140, 0.55);
+  font-variant-numeric: tabular-nums;
+  animation: pane-record-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes pane-record-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(255, 61, 94, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgba(255, 61, 94, 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pane-btn.record-btn.is-recording {
+    animation: none;
+  }
+}
+
 .pane-btn.mode-full,
 .pane-btn.login-hint {
   color: #ffe2a8;

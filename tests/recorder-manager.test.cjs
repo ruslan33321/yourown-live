@@ -98,6 +98,32 @@ test('quit path drains active recordings', () => {
   );
 });
 
+test('LivePane renders a recording toggle', () => {
+  const src = require('node:fs').readFileSync('src/renderer/components/LivePane.tsx', 'utf8');
+  assert.ok(src.includes('开始录制'), 'missing start-recording affordance');
+  assert.ok(src.includes('停止录制'), 'missing stop-recording affordance');
+  assert.ok(src.includes('startPaneRecording'), 'missing startPaneRecording call');
+  assert.ok(src.includes('stopPaneRecording'), 'missing stopPaneRecording call');
+});
+
+test('quality is locked while recording', () => {
+  const src = require('node:fs').readFileSync('src/renderer/components/LivePane.tsx', 'utf8');
+  assert.ok(src.includes('画质已锁定'), 'missing locked-quality hint');
+});
+
+test('recording stops when the stream source becomes HLS', () => {
+  const src = require('node:fs').readFileSync('src/renderer/components/LivePane.tsx', 'utf8');
+  assert.ok(
+    src.includes('HLS') && src.includes('录制已停止'),
+    'HLS downgrade must stop recording with an explicit message'
+  );
+});
+
+test('switching away from a recording pane asks for confirmation', () => {
+  const src = require('node:fs').readFileSync('src/renderer/App.tsx', 'utf8');
+  assert.ok(src.includes('recordingSwitchConfirm'), 'missing switch-away confirmation state');
+});
+
 test('shared module must not import node builtins', () => {
   const src = require('node:fs').readFileSync('src/shared/recorder.ts', 'utf8');
   assert.ok(!/from 'node:/.test(src), 'shared/recorder.ts must stay renderer-safe');

@@ -41,6 +41,7 @@ import type {
   ThemeMode,
 } from '../shared/types';
 import { CastModal } from './components/CastModal';
+import { ConfirmDialog } from './components/ConfirmDialog';
 import { LoginModal } from './components/LoginModal';
 import { Sidebar } from './components/Sidebar';
 import { SplitGrid } from './components/SplitGrid';
@@ -663,14 +664,46 @@ export function App() {
     [loadUrlInPane]
   );
 
+  /**
+   * Switching a pane away from a streamer ends that pane's recording. Ask
+   * first, because losing an hour of recording to a misclick is not recoverable.
+   */
+  const [recordingSwitchConfirm, setRecordingSwitchConfirm] = useState<{
+    slotIndex: number;
+    resolve: (ok: boolean) => void;
+  } | null>(null);
+
+  const confirmStopRecordingForPane = useCallback(
+    async (slotIndex: number): Promise<boolean> => {
+      const pane = settings.panes[slotIndex];
+      if (!pane?.uid) return true;
+      const info = await window.livehub.getRecordingInfo(pane.uid);
+      if (!info || info.state !== 'recording') return true;
+
+      const approved = await new Promise<boolean>((resolve) => {
+        setRecordingSwitchConfirm({ slotIndex, resolve });
+      });
+      if (!approved) return false;
+
+      await window.livehub.stopPaneRecording(pane.uid);
+      await window.livehub.awaitPaneRecording(pane.uid, 5000);
+      return true;
+    },
+    [settings.panes]
+  );
+
   const handleSelectChannelById = useCallback(
     (slotIndex: number, channelId: string) => {
       const chosen = channelsRef.current.find((c) => c.id === channelId);
-      if (chosen) {
-        loadChannelInPane(slotIndex, chosen);
-      }
+      if (!chosen) return;
+      void (async () => {
+        const proceed = await confirmStopRecordingForPane(slotIndex);
+        if (proceed) {
+          loadChannelInPane(slotIndex, chosen);
+        }
+      })();
     },
-    [loadChannelInPane]
+    [loadChannelInPane, confirmStopRecordingForPane]
   );
 
   const openChannelSmart = useCallback(
@@ -1854,6 +1887,24 @@ export function App() {
           onClearPlatformCookies={handleClearPlatformCookies}
           onReloadAllPanes={handleReloadAllPanes}
           onImportChannels={handleImportChannels}
+        />
+      )}
+
+      {recordingSwitchConfirm && (
+        <ConfirmDialog
+          title="该分屏正在录制"
+          description="换台会停止当前录制并保存已录内容。确定要停止并换台吗？"
+          confirmText="停止录制并换台"
+          cancelText="继续录制"
+          danger
+          onConfirm={() => {
+            recordingSwitchConfirm.resolve(true);
+            setRecordingSwitchConfirm(null);
+          }}
+          onCancel={() => {
+            recordingSwitchConfirm.resolve(false);
+            setRecordingSwitchConfirm(null);
+          }}
         />
       )}
 
