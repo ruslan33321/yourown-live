@@ -138,8 +138,38 @@ if [ ! -f "$DLL" ]; then
     exit 1
 fi
 NODE_NAME="livehub-core.win32-x64-msvc.node"
+mkdir -p src/native dist-electron/native
+# 源头隔离：打包前把两个 native 目录里非 Windows 的 .node 挪走（不是删除），
+# 这样 electron-builder 根本看不到它们，不依赖事后从 asar.unpacked 里剔除。
+# 构建结束后由 trap 原样挪回，本地 macOS 开发不受影响。
+FOREIGN_STASH="$(mktemp -d)"
+restore_foreign() {
+    for dir in src/native dist-electron/native; do
+        [ -d "$dir" ] || continue
+        for f in "$FOREIGN_STASH/$dir"/*.node; do
+            [ -e "$f" ] || continue
+            mv "$f" "$dir/" 2>/dev/null || true
+        done
+    done
+    rm -rf "$FOREIGN_STASH"
+}
+trap restore_foreign EXIT
+for dir in src/native dist-electron/native; do
+    [ -d "$dir" ] || continue
+    mkdir -p "$FOREIGN_STASH/$dir"
+    for f in "$dir"/*.node; do
+        [ -e "$f" ] || continue
+        base="$(basename "$f")"
+        case "$base" in
+            livehub-core.win32-*.node) ;;
+            *)
+                mv "$f" "$FOREIGN_STASH/$dir/"
+                echo "  暂存非 Windows 模块: $dir/$base"
+                ;;
+        esac
+    done
+done
 cp "$DLL" "src/native/$NODE_NAME"
-mkdir -p dist-electron/native
 cp "$DLL" "dist-electron/native/$NODE_NAME"
 SIZE_KB=$(( $(stat -f%z "$DLL") / 1024 ))
 echo "  ok $NODE_NAME ($SIZE_KB KB)"
@@ -214,6 +244,18 @@ else
     mv "$TMP_ZIP" "$ZIP_PATH"
     ZIP_MB=$(( $(stat -f%z "$ZIP_PATH") / 1024 / 1024 ))
     echo "  ok $ZIP_NAME (${ZIP_MB} MB)"
+
+    # 第三层校验：直接查最终 zip 里有没有非 Windows 的 .node。
+    # 前两层（源头隔离 + 打包后剔除）任一失效，这里会拦住。
+    STRAY="$(unzip -Z1 "$ZIP_PATH" | grep '\.node$' | grep -v 'livehub-core\.win32-' || true)"
+    if [ -n "$STRAY" ]; then
+        echo "" >&2
+        echo "错误: zip 内仍含非 Windows 原生模块：" >&2
+        echo "$STRAY" >&2
+        echo "已中止，请检查 package.json 的 asarUnpack 规则。" >&2
+        exit 1
+    fi
+    echo "  校验: zip 内原生模块均为 Windows 版"
 fi
 
 echo ""
