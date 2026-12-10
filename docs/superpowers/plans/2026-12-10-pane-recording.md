@@ -10,6 +10,23 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-10-pane-recording-design.md`
 
+## 实施记录（计划与最终实现的偏差）
+
+本计划编写于实现之前。落地过程中有若干决定是计划没预料到的，以实际代码为准：
+
+| 计划写的 | 实际实现的 | 原因 |
+|---|---|---|
+| napi 同步签名 | `#[napi] pub async fn`（启用 `tokio_rt`） | 拉流是长任务，同步会阻塞 Electron 主线程 |
+| reqwest（rustls） | **wreq 0.15（BoringSSL）** | 斗鱼 CDN 对 rustls 指纹直接回 `fatal alert: HandshakeFailure`，浏览器形态的 TLS 栈才能通过 |
+| fMP4 用 `mp4` crate | **muxide 0.5** | `mp4` 不支持分片；`fmp4` crate 不存在。关闭其默认 `cli` feature 以免引入 clap/indicatif |
+| `demux_flv_tag(raw)` | `demux_flv_tag(TagType, raw)` | FLV tag type 在 11 字节 header 里，不在 body 里 |
+| — | **接受无头 FLV 流** | 斗鱼 CDN 边缘节点会省略 9 字节文件头，直接从 tag 开始 |
+| — | **音视频锚定首个视频时间戳** | 两条流在源端可能相差数十毫秒；以"先到者"为基准会让音频相对画面漂移 |
+| — | `CONTEXT`：`strip = false` | `strip = true` 在 macOS arm64 产生 mis-aligned LINKEDIT，`.node` 无法 dlopen |
+| — | `build-native.mjs` 同步跨平台产物 | `--sync-only` 原先只看宿主平台，在 macOS 打包会漏掉 Windows 的 `.node` |
+
+排查工具（保留在仓库中）：`scripts/diag-douyu-signer.mjs`（斗鱼签名链路）、`scripts/diag-recording.mjs`（录制端到端）。
+
 ## Global Constraints
 
 - 不引入 ffmpeg 或任何外部二进制；安装包体积不得因本功能显著增长。
