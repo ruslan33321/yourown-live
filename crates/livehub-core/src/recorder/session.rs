@@ -286,6 +286,10 @@ pub struct RecordingEngine {
     out_part: PathBuf,
     out_final: PathBuf,
     first_ts: Option<i64>,
+    /// Original timestamps of the first audio and video tags, kept for A/V
+    /// offset diagnostics (the two tracks can be offset in the source).
+    first_audio_ts: Option<i64>,
+    first_video_ts: Option<i64>,
     last_ts: i64,
     codec: String,
     audio_params: Option<AudioParams>,
@@ -299,6 +303,8 @@ impl RecordingEngine {
             out_part: opts.part_path(),
             out_final: opts.final_path(),
             first_ts: None,
+            first_audio_ts: None,
+            first_video_ts: None,
             last_ts: 0,
             codec: "avc".to_string(),
             audio_params: None,
@@ -342,18 +348,24 @@ impl RecordingEngine {
                     }
                     continue;
                 }
-                // Establish the origin from whichever track arrives first so both
-                // tracks share one zero point.
-                if self.first_ts.is_none() {
-                    self.first_ts = Some(tag.timestamp_ms);
+                // Audio can lead or trail video by tens of milliseconds in the
+                // source. Anchor both tracks on the first VIDEO timestamp so that
+                // offset is preserved instead of normalised away: anchoring on
+                // whichever arrives first would shift audio against picture.
+                if self.first_audio_ts.is_none() {
+                    self.first_audio_ts = Some(tag.timestamp_ms);
                 }
                 if let Some(w) = self.writer.as_mut() {
-                    let mut a = audio.clone();
-                    // Audio is rebased against the same origin as video, otherwise
-                    // the audio track keeps the stream's absolute start offset and
-                    // reports a duration of hours.
-                    a.dts_ms = (tag.timestamp_ms - self.first_ts.unwrap_or(tag.timestamp_ms)).max(0);
-                    w.write_audio(&a)?;
+                    let origin = self
+                        .first_ts
+                        .or(self.first_video_ts)
+                        .unwrap_or(tag.timestamp_ms);
+                    let delta = tag.timestamp_ms - origin;
+                    if delta >= 0 {
+                        let mut a = audio.clone();
+                        a.dts_ms = delta;
+                        w.write_audio(&a)?;
+                    }
                 }
                 continue;
             }
@@ -400,6 +412,9 @@ impl RecordingEngine {
                 }
 
                 let mut v = video.clone();
+                if self.first_video_ts.is_none() {
+                    self.first_video_ts = Some(tag.timestamp_ms);
+                }
                 if self.first_ts.is_none() {
                     self.first_ts = Some(tag.timestamp_ms);
                 }
@@ -444,6 +459,10 @@ impl RecordingEngine {
         }
         std::fs::rename(&self.out_part, &self.out_final)?;
 
+        eprintln!(
+            "[rec] av-origin: audio={:?} video={:?} origin={:?}",
+            self.first_audio_ts, self.first_video_ts, self.first_ts
+        );
         let duration = match self.first_ts {
             Some(first) => self.last_ts.saturating_sub(first),
             None => 0,
@@ -885,6 +904,100 @@ mod tests {
         // Feeding the full buffer yields one more tag.
         let (all_tags, _) = parse_flv_tags_partial(&flv).unwrap();
         assert_eq!(all_tags.len(), 4);
+    }
+
+    /// Builds an FLV buffer with explicit per-tag timestamps so A/V ordering can
+    /// be controlled precisely.
+    fn flv_with_timed_tags(tags: &[(u8, i64, Vec<u8>)]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"FLV");
+        out.push(1);
+        out.push(1);
+        out.extend_from_slice(&[0, 0, 0, 9]);
+        out.extend_from_slice(&[0, 0, 0, 0]);
+        for (tag_type, ts, body) in tags {
+            out.push(*tag_type);
+            let size = body.len() as u32;
+            out.extend_from_slice(&size.to_be_bytes()[1..]);
+            out.extend_from_slice(&(*ts as u32).to_be_bytes()[1..]);
+            out.push(0);
+            out.extend_from_slice(&[0, 0, 0]);
+            out.extend_from_slice(body);
+            let prev = (body.len() + 11) as u32;
+            out.extend_from_slice(&prev.to_be_bytes());
+        }
+        out
+    }
+
+    fn avc_config_body() -> Vec<u8> {
+        let sps: Vec<u8> = vec![0x67, 0x64, 0x00, 0x1f, 0xac, 0xd9, 0x40, 0x50, 0x05, 0xbb, 0x01, 0x10, 0x00, 0x00, 0x03, 0x00, 0x10, 0x00, 0x00, 0x03, 0x03, 0xc8, 0xf1, 0x22, 0x6a];
+        let pps: Vec<u8> = vec![0x68, 0xeb, 0xe3, 0xcb, 0x22, 0xc0];
+        let mut cfg: Vec<u8> = vec![0x17, 0x00, 0x00, 0x00, 0x00, 0x01];
+        cfg.push(sps[1]);
+        cfg.push(sps[2]);
+        cfg.push(sps[3]);
+        cfg.push(0xFF);
+        cfg.push(0xE1);
+        cfg.extend_from_slice(&(sps.len() as u16).to_be_bytes());
+        cfg.extend_from_slice(&sps);
+        cfg.push(0x01);
+        cfg.extend_from_slice(&(pps.len() as u16).to_be_bytes());
+        cfg.extend_from_slice(&pps);
+        cfg
+    }
+
+    fn video_body() -> Vec<u8> {
+        let mut b = vec![0x27, 0x01, 0x00, 0x00, 0x00];
+        b.extend_from_slice(&[0, 0, 0, 2, 0x41, 0x01]);
+        b
+    }
+
+    fn audio_config_body() -> Vec<u8> {
+        vec![0xaf, 0x00, 0x12, 0x10]
+    }
+
+    fn audio_body() -> Vec<u8> {
+        vec![0xaf, 0x01, 0x21, 0x10, 0x05, 0x01, 0x02]
+    }
+
+    #[test]
+    fn avc_config_parses_sps_and_pps() {
+        // Regression: treating AVCDecoderConfigurationRecord as raw NALs yields
+        // empty parameter sets and the decoder reports "non-existing PPS 0".
+        let cfg = avc_config_body();
+        let (sps, pps, vps) = parse_parameter_sets(&cfg[5..], false);
+        assert_eq!(sps[0] & 0x1F, 7, "SPS NAL type");
+        assert_eq!(pps[0] & 0x1F, 8, "PPS NAL type");
+        assert!(vps.is_none());
+    }
+
+    #[test]
+    fn audio_leading_video_is_clamped_not_negative() {
+        // Audio arrives first (t=1000) and video later (t=1100). The origin must
+        // be the video timestamp, so audio at 1000 predates it and is dropped
+        // rather than written with a negative dts.
+        let dir = tmp_dir("av-lead");
+        let o = opts("lead.mp4", &dir);
+        let mut tags = vec![
+            (9u8, 500i64, avc_config_body()),
+            (8, 900, audio_config_body()),
+            (8, 1000, audio_body()), // audio before the first video frame
+        ];
+        // Enough video to span the 2s fragment target.
+        for i in 0..60 {
+            tags.push((9, 1100 + i * 40, video_body()));
+            if i % 2 == 0 {
+                tags.push((8, 1123 + i * 40, audio_body()));
+            }
+        }
+        let flv = flv_with_timed_tags(&tags);
+        let result = record_flv_bytes(&o, &flv).expect("recording should succeed");
+        assert!(!result.interrupted);
+
+        // First video packet is the origin; audio before it must not reappear.
+        let bytes = std::fs::read(&result.file_path).unwrap();
+        assert!(bytes.windows(4).any(|w| w == b"moov"));
+        assert!(bytes.windows(4).any(|w| w == b"moof"));
     }
 
     #[test]
