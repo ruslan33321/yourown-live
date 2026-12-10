@@ -16,6 +16,9 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 md-5 = "0.10"
 muxide = { version = "=0.5.0", default-features = false }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "fs"] }
+reqwest = { version = "0.12", default-features = false, features = ["stream", "rustls-tls"] }
+bytes = "1"
 
 [dev-dependencies]
 base64 = "0.22"
