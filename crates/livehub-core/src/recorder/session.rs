@@ -125,69 +125,145 @@ pub fn parse_flv_tags(data: &[u8]) -> io::Result<Vec<FlvTag>> {
     Ok(tags)
 }
 
-/// Pulls SPS/PPS/VPS out of an Annex-B or AVCC video configuration blob.
-fn parse_parameter_sets(cfg: &[u8]) -> (Vec<u8>, Vec<u8>, Option<Vec<u8>>) {
-    // Split NAL units either way, then classify by nal_unit_type.
-    let nals = split_nals(cfg);
+/// Pulls SPS/PPS (and VPS for HEVC) out of a video configuration blob.
+///
+/// Two encodings reach us here and they are not interchangeable:
+///  * AVCDecoderConfigurationRecord (ISO 14496-15) — a fixed 6-byte prologue
+///    followed by 2-byte length-prefixed parameter sets. Parsing this as raw
+///    NALs silently yields garbage, and the decoder then reports
+///    "non-existing PPS 0 referenced".
+///  * Raw Annex-B parameter sets, which start with a 00 00 01 start code.
+fn parse_parameter_sets(cfg: &[u8], is_hevc: bool) -> (Vec<u8>, Vec<u8>, Option<Vec<u8>>) {
+    if is_hevc {
+        return parse_hevc_config(cfg);
+    }
+    if is_annexb_start(cfg) {
+        let (sps, pps) = classify_avc_nals(split_annexb(cfg));
+        return (sps, pps, None);
+    }
+    let (sps, pps) = parse_avc_config(cfg);
+    (sps, pps, None)
+}
+
+fn is_annexb_start(cfg: &[u8]) -> bool {
+    cfg.len() >= 3 && cfg[0] == 0 && cfg[1] == 0 && cfg[2] == 1
+}
+
+/// AVCDecoderConfigurationRecord → (SPS, PPS).
+fn parse_avc_config(cfg: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let mut sps = Vec::new();
+    let mut pps = Vec::new();
+    if cfg.len() < 7 || cfg[0] != 1 {
+        return (sps, pps);
+    }
+    let mut pos = 5usize;
+    let sps_count = (cfg[pos] & 0x1F) as usize;
+    pos += 1;
+    for _ in 0..sps_count {
+        if pos + 2 > cfg.len() {
+            break;
+        }
+        let len = u16::from_be_bytes([cfg[pos], cfg[pos + 1]]) as usize;
+        pos += 2;
+        if pos + len > cfg.len() {
+            break;
+        }
+        if sps.is_empty() {
+            sps = cfg[pos..pos + len].to_vec();
+        }
+        pos += len;
+    }
+    if pos < cfg.len() {
+        let pps_count = cfg[pos] as usize;
+        pos += 1;
+        for _ in 0..pps_count {
+            if pos + 2 > cfg.len() {
+                break;
+            }
+            let len = u16::from_be_bytes([cfg[pos], cfg[pos + 1]]) as usize;
+            pos += 2;
+            if pos + len > cfg.len() {
+                break;
+            }
+            if pps.is_empty() {
+                pps = cfg[pos..pos + len].to_vec();
+            }
+            pos += len;
+        }
+    }
+    (sps, pps)
+}
+
+/// HEVC config: either Annex-B parameter sets or HEVCDecoderConfigurationRecord.
+fn parse_hevc_config(cfg: &[u8]) -> (Vec<u8>, Vec<u8>, Option<Vec<u8>>) {
     let mut sps = Vec::new();
     let mut pps = Vec::new();
     let mut vps = None;
-    for nal in &nals {
+
+    let nals: Vec<&[u8]> = if is_annexb_start(cfg) {
+        split_annexb(cfg)
+    } else {
+        split_length_prefixed(cfg)
+    };
+    for nal in nals {
         if nal.is_empty() {
             continue;
         }
-        let nal_type = nal[0] & 0x1F;
-        match nal_type {
-            7 => sps = nal.to_vec(),
-            8 => pps = nal.to_vec(),
+        match (nal[0] >> 1) & 0x3F {
+            32 => vps = Some(nal.to_vec()),
+            33 => sps = nal.to_vec(),
+            34 => pps = nal.to_vec(),
             _ => {}
-        }
-    }
-    // HEVC parameter sets are in the (0x40..=0x44) range when Annex-B.
-    if nals.iter().any(|n| !n.is_empty() && (n[0] & 0xC0) == 0x40) {
-        for nal in split_nals(cfg) {
-            if nal.is_empty() {
-                continue;
-            }
-            let t = (nal[0] >> 1) & 0x3F;
-            match t {
-                32 => vps = Some(nal.to_vec()),
-                33 => sps = nal.to_vec(),
-                34 => pps = nal.to_vec(),
-                _ => {}
-            }
         }
     }
     (sps, pps, vps)
 }
 
-/// Splits a blob into NAL units, handling both Annex-B and length-prefixed.
-fn split_nals(data: &[u8]) -> Vec<&[u8]> {
-    // Annex-B?
-    if data.len() >= 4 && (data[..3] == [0, 0, 1] || data[..4] == [0, 0, 0, 1]) {
-        let mut out = Vec::new();
-        let mut i = 0;
-        let mut start: Option<usize> = None;
-        while i + 2 < data.len() {
-            if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
-                let sc = if i > 0 && data[i - 1] == 0 { 3 } else { 3 };
-                if let Some(s) = start {
-                    out.push(&data[s..i - if sc == 4 { 1 } else { 0 }]);
-                }
-                let body = i + 3;
-                start = Some(body);
-                i = body;
-                continue;
-            }
-            i += 1;
+fn classify_avc_nals(nals: Vec<&[u8]>) -> (Vec<u8>, Vec<u8>) {
+    let mut sps = Vec::new();
+    let mut pps = Vec::new();
+    for nal in nals {
+        if nal.is_empty() {
+            continue;
         }
-        if let Some(s) = start {
+        match nal[0] & 0x1F {
+            7 => sps = nal.to_vec(),
+            8 => pps = nal.to_vec(),
+            _ => {}
+        }
+    }
+    (sps, pps)
+}
+
+/// Splits an Annex-B byte run into NAL units (start codes are not included).
+fn split_annexb(data: &[u8]) -> Vec<&[u8]> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    let mut start: Option<usize> = None;
+    while i + 2 < data.len() {
+        if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
+            if let Some(s) = start {
+                let end = if i > s && data[i - 1] == 0 { i - 1 } else { i };
+                if end > s {
+                    out.push(&data[s..end]);
+                }
+            }
+            start = Some(i + 3);
+            i += 3;
+            continue;
+        }
+        i += 1;
+    }
+    if let Some(s) = start {
+        if data.len() > s {
             out.push(&data[s..]);
         }
-        return out;
     }
+    out
+}
 
-    // Length-prefixed (AVCC).
+/// Splits a 4-byte length-prefixed NAL run (AVCC sample format).
+fn split_length_prefixed(data: &[u8]) -> Vec<&[u8]> {
     let mut out = Vec::new();
     let mut i = 0;
     while i + 4 <= data.len() {
@@ -266,9 +342,17 @@ impl RecordingEngine {
                     }
                     continue;
                 }
+                // Establish the origin from whichever track arrives first so both
+                // tracks share one zero point.
+                if self.first_ts.is_none() {
+                    self.first_ts = Some(tag.timestamp_ms);
+                }
                 if let Some(w) = self.writer.as_mut() {
                     let mut a = audio.clone();
-                    a.dts_ms = tag.timestamp_ms;
+                    // Audio is rebased against the same origin as video, otherwise
+                    // the audio track keeps the stream's absolute start offset and
+                    // reports a duration of hours.
+                    a.dts_ms = (tag.timestamp_ms - self.first_ts.unwrap_or(tag.timestamp_ms)).max(0);
                     w.write_audio(&a)?;
                 }
                 continue;
@@ -280,7 +364,7 @@ impl RecordingEngine {
                     if !self.video_config_seen {
                         // First video tag carries the parameter sets.
                         let cfg = &tag.body[5..].to_vec();
-                        let (sps, pps, vps) = parse_parameter_sets(cfg);
+                        let (sps, pps, vps) = parse_parameter_sets(cfg, false);
                         if vps.is_some() {
                             self.codec = "hevc".to_string();
                         }
@@ -316,10 +400,13 @@ impl RecordingEngine {
                 }
 
                 let mut v = video.clone();
-                v.dts_ms = tag.timestamp_ms;
                 if self.first_ts.is_none() {
                     self.first_ts = Some(tag.timestamp_ms);
                 }
+                // Live streams start at a non-zero absolute timestamp (Douyu can
+                // begin at ~68 minutes). MP4 media time must start at zero, or
+                // players report a duration equal to that offset.
+                v.dts_ms = (tag.timestamp_ms - self.first_ts.unwrap_or(tag.timestamp_ms)).max(0);
                 self.last_ts = tag.timestamp_ms;
                 if let Some(w) = self.writer.as_mut() {
                     w.write_sample(&v)?;
@@ -403,21 +490,27 @@ pub fn ensure_output_dir(opts: &RecordOptions) -> io::Result<()> {
 // HTTP streaming
 // ---------------------------------------------------------------------------
 
-/// Builds the request headers the CDN needs. Rust's HTTP stack bypasses the
-/// browser's webRequest hook, so referer/UA/cookie must be carried manually.
-fn build_request(opts: &RecordOptions, url: &str) -> reqwest::RequestBuilder {
-    let client = reqwest::Client::builder()
-        .user_agent(opts.user_agent.clone())
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
+/// Builds the request for a stream URL.
+///
+/// This uses `wreq` (BoringSSL) rather than `reqwest` (rustls) because live CDNs
+/// reject rustls' default TLS fingerprint outright: Douyu answers the handshake
+/// with `fatal alert: HandshakeFailure` before any HTTP is exchanged, while the
+/// same URL fetched through a browser-shaped TLS stack returns 200. Matching a
+/// browser fingerprint at the TLS layer is what makes recording work at all.
+fn build_request(opts: &RecordOptions, url: &str) -> wreq::RequestBuilder {
+    let mut builder = wreq::Client::builder();
+    if !opts.user_agent.is_empty() {
+        builder = builder.user_agent(opts.user_agent.clone());
+    }
+    let client = builder.build().unwrap_or_else(|_| wreq::Client::new());
 
     let mut req = client.get(url);
     if !opts.referer.is_empty() {
-        req = req.header(reqwest::header::REFERER, &opts.referer);
+        req = req.header(wreq::header::REFERER, &opts.referer);
     }
     if let Some(cookie) = &opts.cookie {
         if !cookie.is_empty() {
-            req = req.header(reqwest::header::COOKIE, cookie);
+            req = req.header(wreq::header::COOKIE, cookie);
         }
     }
     req
@@ -456,7 +549,16 @@ pub async fn stream_into(
             }
             Err(e) => {
                 if attempts >= MAX_RECONNECT_ATTEMPTS {
-                    return Err(io::Error::new(io::ErrorKind::ConnectionRefused, e.to_string()));
+                    // Surface the whole source chain: the client's Display omits the
+                    // underlying TLS/DNS cause, which is what actually routes here.
+                    let mut chain = e.to_string();
+                    let mut src: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(&e);
+                    while let Some(cause) = src {
+                        chain.push_str(" <- ");
+                        chain.push_str(&cause.to_string());
+                        src = std::error::Error::source(cause);
+                    }
+                    return Err(io::Error::new(io::ErrorKind::ConnectionRefused, chain));
                 }
                 attempts += 1;
                 tokio::time::sleep(std::time::Duration::from_millis(backoff_ms(attempts - 1))).await;
@@ -499,19 +601,56 @@ pub async fn stream_into(
 
 /// Parses as many complete tags as the buffer holds and reports how many bytes
 /// were consumed, leaving any trailing partial tag in place.
+/// Some CDN edges serve the FLV tag stream without the 9-byte header and the
+/// leading PreviousTagSize0 — the bytes start directly at a tag header. The
+/// parser accepts both shapes; `start` is where the first tag header begins.
+fn flv_tag_offset(data: &[u8]) -> Option<usize> {
+    if data.len() >= 3 && &data[0..3] == b"FLV" {
+        return Some(13);
+    }
+    // Headerless: first byte must be a known tag type.
+    if let Some(t) = TagType::from_header_byte(data[0]) {
+        if matches!(t, TagType::Audio | TagType::Video | TagType::Script) {
+            return Some(0);
+        }
+    }
+    None
+}
+
 pub fn parse_flv_tags_partial(data: &[u8]) -> io::Result<(Vec<FlvTag>, usize)> {
-    if data.len() < 9 {
+    const FLV_HEADER_LEN: usize = 13; // 9-byte header + PreviousTagSize0
+
+    // A live stream arrives in arbitrary chunk sizes, so a short first chunk is
+    // normal and must not be treated as a malformed stream: wait for more bytes.
+    if data.len() < 3 {
         return Ok((Vec::new(), 0));
     }
-    if &data[0..3] != b"FLV" {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "not an FLV stream"));
-    }
-    if data.len() < 13 {
+    let Some(tag_offset) = flv_tag_offset(data) else {
+        // Not FLV: show what we actually received. A compressed body, an HTML
+        // error page and a truncated chunk all look the same otherwise.
+        let head = &data[..data.len().min(48)];
+        let printable: String = head
+            .iter()
+            .map(|b| if b.is_ascii_graphic() || *b == b' ' { *b as char } else { '.' })
+            .collect();
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "not an FLV stream (first {} bytes: {:02x?} | {})",
+                head.len(),
+                head,
+                printable
+            ),
+        ));
+    };
+    // A "FLV" signature needs the full 13-byte preamble before we can start on
+    // tags; consuming a partial preamble would lose the signature.
+    if tag_offset == FLV_HEADER_LEN && data.len() < FLV_HEADER_LEN {
         return Ok((Vec::new(), 0));
     }
 
     let mut tags = Vec::new();
-    let mut pos = 13; // 9-byte header + PreviousTagSize0
+    let mut pos = tag_offset;
 
     while pos + 11 <= data.len() {
         let header = &data[pos..pos + 11];
@@ -539,7 +678,10 @@ pub fn parse_flv_tags_partial(data: &[u8]) -> io::Result<(Vec<FlvTag>, usize)> {
         pos = body_end + 4;
     }
 
-    Ok((tags, pos))
+    // Never report consuming more than we hold: the caller drains this many
+    // bytes, and a header-only buffer would otherwise over-drain and panic.
+    let consumed = pos.min(data.len());
+    Ok((tags, consumed))
 }
 
 #[cfg(test)]

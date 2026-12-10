@@ -57,5 +57,11 @@ export function resolveRecordDir(configured: string | undefined, videosDir: stri
     return trimmed.replace(/\/+$/, '');
   }
   const base = String(videosDir ?? '').replace(/\\/g, '/').replace(/\/+$/, '');
+  // A missing videos directory must never degrade into a drive-root path like
+  // "/Your Own Live Recordings": on Windows that resolves to C:\ and the
+  // directory cannot be created without elevation.
+  if (!base) {
+    return DEFAULT_RECORD_SUBDIR;
+  }
   return `${base}/${DEFAULT_RECORD_SUBDIR}`;
 }

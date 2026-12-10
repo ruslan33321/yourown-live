@@ -66,10 +66,11 @@ export interface LiveHubNativeBinding {
 export interface NativeRecordOptions {
   id: string;
   url: string;
-  fallbackUrl?: string | null;
+  /** napi-rs maps `Option<String>` from `undefined`; `null` is a type error. */
+  fallbackUrl?: string;
   referer: string;
   userAgent: string;
-  cookie?: string | null;
+  cookie?: string;
   outputDir: string;
   fileName: string;
 }

@@ -42,6 +42,11 @@ pub struct Mp4Writer {
     bytes_written: u64,
     timescale: u32,
     sample_rate: Option<u32>,
+    /// Last DTS handed to the muxer, in timescale ticks. Live FLV frequently
+    /// carries several frames with the same millisecond timestamp; the muxer
+    /// rejects that ("non monotonically increasing dts"), so clamp to +1 tick.
+    last_video_dts: Option<u64>,
+    last_audio_ts: Option<u64>,
 }
 
 impl Mp4Writer {
@@ -95,6 +100,8 @@ impl Mp4Writer {
             init_bytes,
             timescale: video.timescale,
             sample_rate: audio.as_ref().map(|a| a.sample_rate),
+            last_video_dts: None,
+            last_audio_ts: None,
         })
     }
 
@@ -114,7 +121,13 @@ impl Mp4Writer {
     }
 
     pub fn write_sample(&mut self, sample: &VideoSample) -> io::Result<()> {
-        let dts = Self::ms_to_ticks(sample.dts_ms, self.timescale);
+        let raw_dts = Self::ms_to_ticks(sample.dts_ms, self.timescale);
+        let dts = match self.last_video_dts {
+            Some(prev) if raw_dts <= prev => prev + 1,
+            _ => raw_dts,
+        };
+        self.last_video_dts = Some(dts);
+
         let cts = (sample.cts_offset_ms as i128) * (self.timescale as i128) / 1000;
         let pts = ((dts as i128) + cts).max(0) as u64;
 
@@ -132,7 +145,12 @@ impl Mp4Writer {
             // No audio track configured: silently drop rather than fail recording.
             None => return Ok(()),
         };
-        let ts = Self::ms_to_ticks(sample.dts_ms, rate);
+        let raw_ts = Self::ms_to_ticks(sample.dts_ms, rate);
+        let ts = match self.last_audio_ts {
+            Some(prev) if raw_ts <= prev => prev + 1,
+            _ => raw_ts,
+        };
+        self.last_audio_ts = Some(ts);
         self.muxer
             .write_audio(ts, ts, &sample.data)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))

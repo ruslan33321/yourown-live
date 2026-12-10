@@ -107,13 +107,15 @@ export async function startPaneRecording(input: StartRecordingInput): Promise<St
   const cookie = await collectCookiesForUrl(input.url);
 
   try {
+    // napi-rs maps `Option<String>` from `undefined`, NOT `null`; passing null
+    // throws "Failed to convert JavaScript value Null into rust type String".
     await native.startRecording({
       id: recordingId,
       url: input.url,
-      fallbackUrl: input.fallbackUrl ?? null,
+      fallbackUrl: input.fallbackUrl || undefined,
       referer: input.referer ?? '',
       userAgent: '',
-      cookie,
+      cookie: cookie || undefined,
       outputDir: dir,
       fileName,
     });
