@@ -3,8 +3,6 @@ import { promisify } from 'node:util';
 import zlib from 'node:zlib';
 import { BrowserWindow, type Session } from 'electron';
 
-const inflateAsync = promisify(zlib.inflate);
-const brotliDecompressAsync = promisify(zlib.brotliDecompress);
 const gunzipAsync = promisify(zlib.gunzip);
 import WebSocket from 'ws';
 import type {
@@ -12,11 +10,38 @@ import type {
   DanmakuStatusEvent,
   PlatformId,
   SendDanmakuResult,
+  SuperChatBadgeMeta,
+  SuperChatEvent,
+  SuperChatItem,
+  SuperChatSnapshot,
 } from '../shared/types';
+import {
+  buildSuperChatProjectionText,
+  buildSyntheticSuperChatId,
+  DEFAULT_SUPER_CHAT_DURATION_SEC,
+  formatSuperChatPriceLabel,
+  MAX_ROOM_SUPER_CHAT_TOMBSTONES,
+  MAX_ROOM_SUPER_CHATS,
+  normalizeSuperChatPrice,
+  normalizeSuperChatText,
+  resolveSuperChatPalette,
+  sanitizeHexColor,
+  sortSuperChatsNewestFirst,
+} from '../shared/superchat';
 import { supportsDirectDanmaku } from '../shared/platforms';
 import { recordDiagnostic } from './diagnostics';
-import { getNativeCore } from './native-core';
+import { getNativeCore, type LiveHubNativeBinding, type NativeSuperChatItem } from './native-core';
 import { resolveDouyuRealRid } from './stream-extractor';
+import {
+  decodeBilibiliPacketWithSc,
+  decodeDouyuFrameWithSc,
+  decodeHuyaFrameWithSc,
+  decodeHuyaMessageBoardWupResponse,
+  encodeHuyaMessageBoardWupRequest,
+  parseBilibiliSuperChatListResponse,
+  type DecodedFrameBatch,
+  type DecodedSuperChatUpsert,
+} from './superchat-decoder';
 
 const DESKTOP_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36 Edg/136.0.0.0';
@@ -29,19 +54,7 @@ const BILI_WBI_MIXIN = [
   54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52,
 ];
 
-const DOUYU_COLORS: Record<string, string> = {
-  '1': '#ff4d4f',
-  '2': '#38bdf8',
-  '3': '#4ade80',
-  '4': '#fb923c',
-  '5': '#c084fc',
-  '6': '#f472b6',
-};
-
-// Pre-allocated byte signatures to skip non-chat frames (gifts/likes/joins) before UTF-8/JSON/Protobuf decoding
-const DOUYU_CHAT_SIG = Buffer.from('chatmsg/');
-const BILI_DANMU_SIG = Buffer.from('"DANMU_MSG');
-const BILI_SC_SIG = Buffer.from('"SUPER_CHAT_MESSAGE');
+// Pre-allocated byte signature to skip non-chat Douyin frames before Protobuf decoding
 const DOUYIN_CHAT_SIG = Buffer.from('WebcastChatMessage');
 const MAX_PER_SLOT_BATCH = 20;
 
@@ -193,173 +206,6 @@ function tarsWriteBytes(tag: number, buf: Buffer): Buffer {
 
 function tarsWriteList(tag: number, items: Buffer[]): Buffer {
   return Buffer.concat([tarsWriteHead(9, tag), tarsWriteInt(0, items.length), ...items]);
-}
-
-function tarsReadFields(
-  buf: Buffer,
-  start = 0,
-  end = buf.length
-): Map<number, bigint | string | Buffer> {
-  const map = new Map<number, bigint | string | Buffer>();
-  let pos = start;
-
-  const readHead = () => {
-    if (pos >= end) return { type: 11, tag: 0 };
-    const b = buf[pos++];
-    const type = b & 0x0f;
-    let tag = (b & 0xf0) >> 4;
-    if (tag === 15) {
-      if (pos >= end) return { type: 11, tag: 0 };
-      tag = buf[pos++];
-    }
-    return { type, tag };
-  };
-
-  const readIntVal = (type: number): bigint => {
-    if (type === 12) return 0n;
-    if (type === 0) {
-      if (pos + 1 > end) {
-        pos = end;
-        return 0n;
-      }
-      return BigInt(buf.readInt8(pos++));
-    }
-    if (type === 1) {
-      if (pos + 2 > end) {
-        pos = end;
-        return 0n;
-      }
-      const v = BigInt(buf.readInt16BE(pos));
-      pos += 2;
-      return v;
-    }
-    if (type === 2) {
-      if (pos + 4 > end) {
-        pos = end;
-        return 0n;
-      }
-      const v = BigInt(buf.readInt32BE(pos));
-      pos += 4;
-      return v;
-    }
-    if (type === 3) {
-      if (pos + 8 > end) {
-        pos = end;
-        return 0n;
-      }
-      const v = buf.readBigInt64BE(pos);
-      pos += 8;
-      return v;
-    }
-    pos = end;
-    return 0n;
-  };
-
-  const skipField = (type: number, depth = 0) => {
-    if (pos >= end || depth > 16) {
-      pos = end;
-      return;
-    }
-    if (type === 12) return;
-    if (type === 0) pos += 1;
-    else if (type === 1) pos += 2;
-    else if (type === 2 || type === 4) pos += 4;
-    else if (type === 3 || type === 5) pos += 8;
-    else if (type === 6) {
-      if (pos >= end) {
-        pos = end;
-        return;
-      }
-      const l = buf[pos++];
-      pos += l;
-    } else if (type === 7) {
-      if (pos + 4 > end) {
-        pos = end;
-        return;
-      }
-      const l = buf.readUInt32BE(pos);
-      if (l > end - pos - 4) {
-        pos = end;
-        return;
-      }
-      pos += 4 + l;
-    } else if (type === 8) {
-      const cnt = Number(readIntVal(readHead().type));
-      if (cnt < 0 || cnt > 2048) {
-        pos = end;
-        return;
-      }
-      for (let i = 0; i < cnt * 2 && pos < end; i++) skipField(readHead().type, depth + 1);
-    } else if (type === 9) {
-      const cnt = Number(readIntVal(readHead().type));
-      if (cnt < 0 || cnt > 2048) {
-        pos = end;
-        return;
-      }
-      for (let i = 0; i < cnt && pos < end; i++) skipField(readHead().type, depth + 1);
-    } else if (type === 10) {
-      let guard = 0;
-      while (pos < end && ++guard <= 2048) {
-        const h = readHead();
-        if (h.type === 11) break;
-        skipField(h.type, depth + 1);
-      }
-    } else if (type === 13) {
-      readHead();
-      const cnt = Number(readIntVal(readHead().type));
-      if (cnt < 0 || cnt > end - pos) {
-        pos = end;
-        return;
-      }
-      pos += cnt;
-    } else {
-      pos = end;
-    }
-  };
-
-  let topGuard = 0;
-  while (pos < end && ++topGuard <= 2048) {
-    const { type, tag } = readHead();
-    if (type === 11) break;
-    if (type === 0 || type === 1 || type === 2 || type === 3 || type === 12) {
-      map.set(tag, readIntVal(type));
-    } else if (type === 6) {
-      if (pos >= end) break;
-      const l = buf[pos++];
-      if (l < 0 || pos + l > end) break;
-      map.set(tag, buf.subarray(pos, pos + l).toString('utf-8'));
-      pos += l;
-    } else if (type === 7) {
-      if (pos + 4 > end) break;
-      const l = buf.readUInt32BE(pos);
-      pos += 4;
-      if (l > end - pos) break;
-      map.set(tag, buf.subarray(pos, pos + l).toString('utf-8'));
-      pos += l;
-    } else if (type === 13) {
-      readHead();
-      const l = Number(readIntVal(readHead().type));
-      if (l < 0 || l > end - pos) break;
-      map.set(tag, buf.subarray(pos, pos + l));
-      pos += l;
-    } else if (type === 10) {
-      const subStart = pos;
-      let depth = 1;
-      let structGuard = 0;
-      while (pos < end && depth > 0 && ++structGuard <= 2048) {
-        const h = readHead();
-        if (h.type === 10) depth++;
-        else if (h.type === 11) depth--;
-        else skipField(h.type, 1);
-      }
-      if (pos - 1 >= subStart && pos - 1 <= end) {
-        map.set(tag, buf.subarray(subStart, pos - 1));
-      }
-    } else {
-      skipField(type, 0);
-    }
-  }
-  return map;
 }
 
 // ==================== Douyin Ephemeral Webmssdk Signer ====================
@@ -547,8 +393,10 @@ export interface DanmakuLeaseDescriptor {
 
 interface ActiveRoomDanmaku {
   roomKey: string;
+  canonicalRoomKey: string;
   platform: PlatformId;
   roomId: string;
+  realRoomId?: string;
   token: number;
   ws: WebSocket | null;
   heartbeatTimer: NodeJS.Timeout | null;
@@ -558,6 +406,82 @@ interface ActiveRoomDanmaku {
   lastState: DanmakuStatusEvent['state'];
   lastMessage?: string;
   leases: Map<string, DanmakuLeaseDescriptor>;
+  refreshSuperChats?: () => void;
+  onHuyaBoardRefreshHint?: () => void;
+  scRetryTimer?: NodeJS.Timeout | null;
+}
+
+interface StoredSuperChatRecord {
+  item: SuperChatItem;
+  isJpn: boolean;
+}
+
+interface RoomSuperChatStore {
+  canonicalRoomKey: string;
+  platform: PlatformId;
+  items: Map<string, StoredSuperChatRecord>;
+  deletedIds: Set<string>;
+  revision: number;
+  lastActiveAt: number;
+}
+
+interface PendingSuperChatLeaseBucket {
+  lease: DanmakuLeaseDescriptor;
+  platform: PlatformId;
+  roomKey: string;
+  leaseGeneration: number;
+  revision: number;
+  upserts: Map<string, SuperChatItem>;
+  deletedIds: Set<string>;
+  resyncRequired: boolean;
+}
+
+const MAX_RETAINED_SC_ROOMS = 16;
+const MAX_CANONICAL_ALIASES = 128;
+const SC_ROOM_RETENTION_MS = 30 * 60 * 1000;
+
+function hasNativeSuperChatDecoder(native: LiveHubNativeBinding | null): boolean {
+  if (!native) return false;
+  try {
+    const caps = native.getCoreInfo().capabilities;
+    return (
+      Array.isArray(caps) &&
+      caps.includes('superchat-v1') &&
+      typeof native.decodeDouyuFrameV2 === 'function' &&
+      typeof native.decodeBilibiliPacketV2 === 'function' &&
+      typeof native.decodeHuyaFrameV2 === 'function'
+    );
+  } catch {
+    return false;
+  }
+}
+
+function convertNativeSuperChats(
+  raw: NativeSuperChatItem[],
+  nowMs: number
+): DecodedSuperChatUpsert[] {
+  return raw.map((item) => {
+    let ts = item.ts;
+    let expiresAt = item.expiresAt;
+    let durationSec = item.durationSec;
+    if (typeof item.remainSec === 'number' && item.remainSec > 0 && !expiresAt) {
+      expiresAt = nowMs + item.remainSec * 1000;
+      const total = durationSec && durationSec > 0 ? durationSec : item.remainSec;
+      durationSec = total;
+      if (!ts) ts = Math.max(0, expiresAt - total * 1000);
+    }
+    return {
+      id: item.id,
+      user: item.user,
+      text: item.text,
+      price: item.price,
+      durationSec,
+      ts,
+      expiresAt,
+      headerColor: item.headerColor,
+      isJpn: item.isJpn,
+    };
+  });
 }
 
 function buildDanmakuRoomKey(platform: PlatformId, roomId: string): string {
@@ -567,16 +491,24 @@ function buildDanmakuRoomKey(platform: PlatformId, roomId: string): string {
 export class DanmakuManager {
   private rooms = new Map<string, ActiveRoomDanmaku>();
   private leaseToRoomKey = new Map<string, string>();
+  private leaseGenerationById = new Map<string, number>();
+  private canonicalByRoomKey = new Map<string, string>();
+  private roomSuperChats = new Map<string, RoomSuperChatStore>();
   private biliRealRidCache = new Map<string, number>();
   private seq = 0;
   private msgSeq = 0;
+  private scSeq = 0;
   private pendingByLease = new Map<
     string,
     { lease: DanmakuLeaseDescriptor; roomKey: string; messages: DanmakuMessage[] }
   >();
+  private pendingScByLease = new Map<string, PendingSuperChatLeaseBucket>();
   private flushTimer: NodeJS.Timeout | null = null;
+  private scFlushTimer: NodeJS.Timeout | null = null;
   private rendererHidden = false;
+  private rendererHiddenSince = 0;
   private emitBatch: (batch: DanmakuMessage[]) => void;
+  private emitSuperChat?: (ev: SuperChatEvent) => void;
   private emitStatus?: (ev: DanmakuStatusEvent) => void;
   private emitCastBatch?: (receiverId: string, roomKey: string, batch: DanmakuMessage[]) => void;
   private emitCastStatus?: (receiverId: string, ev: DanmakuStatusEvent) => void;
@@ -587,12 +519,14 @@ export class DanmakuManager {
       | ((batch: DanmakuMessage[]) => void)
       | {
           emitBatch: (batch: DanmakuMessage[]) => void;
+          emitSuperChat?: (ev: SuperChatEvent) => void;
           emitStatus?: (ev: DanmakuStatusEvent) => void;
           emitCastBatch?: (receiverId: string, roomKey: string, batch: DanmakuMessage[]) => void;
           emitCastStatus?: (receiverId: string, ev: DanmakuStatusEvent) => void;
           getSession?: () => Session;
         },
     options?: {
+      emitSuperChat?: (ev: SuperChatEvent) => void;
       emitStatus?: (ev: DanmakuStatusEvent) => void;
       emitCastBatch?: (receiverId: string, roomKey: string, batch: DanmakuMessage[]) => void;
       emitCastStatus?: (receiverId: string, ev: DanmakuStatusEvent) => void;
@@ -601,12 +535,14 @@ export class DanmakuManager {
   ) {
     if (typeof emitBatchOrOpts === 'function') {
       this.emitBatch = emitBatchOrOpts;
+      this.emitSuperChat = options?.emitSuperChat;
       this.emitStatus = options?.emitStatus;
       this.emitCastBatch = options?.emitCastBatch;
       this.emitCastStatus = options?.emitCastStatus;
       this.getSession = options?.getSession;
     } else {
       this.emitBatch = emitBatchOrOpts.emitBatch;
+      this.emitSuperChat = emitBatchOrOpts.emitSuperChat;
       this.emitStatus = emitBatchOrOpts.emitStatus;
       this.emitCastBatch = emitBatchOrOpts.emitCastBatch;
       this.emitCastStatus = emitBatchOrOpts.emitCastStatus;
@@ -627,6 +563,7 @@ export class DanmakuManager {
     if (this.rendererHidden === next) return;
     this.rendererHidden = next;
     if (next) {
+      this.rendererHiddenSince = Date.now();
       for (const [leaseId, bucket] of Array.from(this.pendingByLease.entries())) {
         if (bucket.lease.kind === 'desktop') {
           this.pendingByLease.delete(leaseId);
@@ -635,6 +572,28 @@ export class DanmakuManager {
       if (this.pendingByLease.size === 0 && this.flushTimer) {
         clearTimeout(this.flushTimer);
         this.flushTimer = null;
+      }
+      this.pendingScByLease.clear();
+      if (this.scFlushTimer) {
+        clearTimeout(this.scFlushTimer);
+        this.scFlushTimer = null;
+      }
+    } else {
+      const hiddenDuration = this.rendererHiddenSince ? Date.now() - this.rendererHiddenSince : 0;
+      this.rendererHiddenSince = 0;
+      const notifiedCanonical = new Set<string>();
+      for (const room of this.rooms.values()) {
+        if (room.leases.size === 0) continue;
+        if (!notifiedCanonical.has(room.canonicalRoomKey)) {
+          notifiedCanonical.add(room.canonicalRoomKey);
+          const store = this.roomSuperChats.get(room.canonicalRoomKey);
+          if (store && (store.items.size > 0 || store.revision > 0)) {
+            this.queueSuperChatEventForCanonical(room.canonicalRoomKey, store, [], [], true);
+          }
+        }
+        if (hiddenDuration >= 12_000 && room.refreshSuperChats) {
+          room.refreshSuperChats();
+        }
       }
     }
   }
@@ -690,13 +649,14 @@ export class DanmakuManager {
     entry: ActiveRoomDanmaku,
     user: string,
     text: string,
-    color?: string
+    color?: string,
+    superChat?: SuperChatBadgeMeta
   ): void {
     if (!this.shouldDecodeRoom(entry)) return;
-    const clean = text.replace(/\s+/g, ' ').trim();
+    const clean = superChat ? normalizeSuperChatText(text) : text.replace(/\s+/g, ' ').trim();
     if (!clean) return;
     const cleanUser = user.trim();
-    const cleanText = clean.slice(0, 80);
+    const cleanText = superChat ? clean : clean.slice(0, 80);
     const ts = Date.now();
     this.msgSeq += 1;
     const seqId = this.msgSeq;
@@ -710,17 +670,40 @@ export class DanmakuManager {
         this.pendingByLease.set(lease.leaseId, bucket);
       }
       if (bucket.messages.length >= MAX_PER_SLOT_BATCH) {
-        bucket.messages.splice(0, bucket.messages.length - MAX_PER_SLOT_BATCH + 1);
+        const isScMsg = (m: DanmakuMessage) =>
+          Boolean(m.superChat) || (m.color === '#fbbf24' && m.text.startsWith('[SC'));
+        const normalIdx = bucket.messages.findIndex((m) => !isScMsg(m));
+        if (normalIdx >= 0) {
+          bucket.messages.splice(normalIdx, 1);
+        } else if (superChat) {
+          bucket.messages.shift();
+        } else {
+          // Bucket is already full of SC projections; drop incoming normal message instead of evicting SC
+          continue;
+        }
       }
-      bucket.messages.push({
-        id: `dm-${lease.slotIndex}-${seqId}`,
-        slotIndex: lease.slotIndex,
-        platform: entry.platform,
-        user: cleanUser,
-        text: cleanText,
-        color,
-        ts,
-      });
+      if (lease.kind === 'cast' && superChat) {
+        bucket.messages.push({
+          id: `dm-${lease.slotIndex}-${seqId}`,
+          slotIndex: lease.slotIndex,
+          platform: entry.platform,
+          user: cleanUser,
+          text: buildSuperChatProjectionText({ priceLabel: superChat.priceLabel, text: cleanText }),
+          color: '#fbbf24',
+          ts,
+        });
+      } else {
+        bucket.messages.push({
+          id: `dm-${lease.slotIndex}-${seqId}`,
+          slotIndex: lease.slotIndex,
+          platform: entry.platform,
+          user: cleanUser,
+          text: cleanText,
+          color,
+          ...(superChat ? { superChat } : {}),
+          ts,
+        });
+      }
       queuedAny = true;
     }
 
@@ -767,6 +750,386 @@ export class DanmakuManager {
     }
   }
 
+  private pruneRetainedSuperChatStores(nowMs = Date.now()): void {
+    if (this.roomSuperChats.size <= MAX_RETAINED_SC_ROOMS) return;
+    const activeCanonical = new Set<string>();
+    for (const room of this.rooms.values()) {
+      activeCanonical.add(room.canonicalRoomKey);
+    }
+    const candidates = Array.from(this.roomSuperChats.values())
+      .filter((s) => !activeCanonical.has(s.canonicalRoomKey))
+      .sort((a, b) => a.lastActiveAt - b.lastActiveAt);
+    for (const store of candidates) {
+      if (
+        this.roomSuperChats.size <= MAX_RETAINED_SC_ROOMS &&
+        nowMs - store.lastActiveAt < SC_ROOM_RETENTION_MS
+      ) {
+        break;
+      }
+      this.roomSuperChats.delete(store.canonicalRoomKey);
+    }
+  }
+
+  private getOrCreateSuperChatStore(
+    canonicalRoomKey: string,
+    platform: PlatformId
+  ): RoomSuperChatStore {
+    let store = this.roomSuperChats.get(canonicalRoomKey);
+    if (!store) {
+      store = {
+        canonicalRoomKey,
+        platform,
+        items: new Map(),
+        deletedIds: new Set(),
+        revision: 0,
+        lastActiveAt: Date.now(),
+      };
+      this.roomSuperChats.set(canonicalRoomKey, store);
+      this.pruneRetainedSuperChatStores();
+    } else {
+      store.lastActiveAt = Date.now();
+    }
+    return store;
+  }
+
+  private bindCanonicalRoomKey(
+    entry: ActiveRoomDanmaku,
+    platform: PlatformId,
+    realRoomId: string
+  ): void {
+    const cleanId = realRoomId.trim();
+    if (!cleanId) return;
+    entry.realRoomId = cleanId;
+    const nextCanonical = buildDanmakuRoomKey(platform, cleanId);
+    this.canonicalByRoomKey.set(entry.roomKey, nextCanonical);
+    while (this.canonicalByRoomKey.size > MAX_CANONICAL_ALIASES) {
+      const oldestKey = this.canonicalByRoomKey.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.canonicalByRoomKey.delete(oldestKey);
+    }
+    if (entry.canonicalRoomKey === nextCanonical) return;
+
+    const prevCanonical = entry.canonicalRoomKey;
+    entry.canonicalRoomKey = nextCanonical;
+
+    const prevStore = this.roomSuperChats.get(prevCanonical);
+    const nextStore = this.getOrCreateSuperChatStore(nextCanonical, platform);
+    if (prevStore && prevStore !== nextStore) {
+      for (const id of prevStore.deletedIds) {
+        nextStore.deletedIds.add(id);
+        nextStore.items.delete(id);
+      }
+      for (const [id, rec] of prevStore.items.entries()) {
+        if (nextStore.deletedIds.has(id)) continue;
+        const existing = nextStore.items.get(id);
+        if (!existing || (existing.isJpn && !rec.isJpn)) {
+          nextStore.items.set(id, {
+            item: { ...rec.item, roomKey: nextCanonical },
+            isJpn: rec.isJpn,
+          });
+        }
+      }
+      this.trimSuperChatStore(nextStore);
+      nextStore.revision += 1;
+      this.roomSuperChats.delete(prevCanonical);
+    }
+
+    if (nextStore.items.size > 0 || nextStore.revision > 0) {
+      this.queueSuperChatEventForCanonical(nextCanonical, nextStore, [], [], true);
+    }
+  }
+
+  private trimSuperChatStore(store: RoomSuperChatStore): void {
+    if (store.items.size > MAX_ROOM_SUPER_CHATS) {
+      const sorted = sortSuperChatsNewestFirst(
+        Array.from(store.items.values()).map((r) => r.item)
+      );
+      const keep = new Set(sorted.slice(0, MAX_ROOM_SUPER_CHATS).map((i) => i.id));
+      for (const id of Array.from(store.items.keys())) {
+        if (!keep.has(id)) store.items.delete(id);
+      }
+    }
+    while (store.deletedIds.size > MAX_ROOM_SUPER_CHAT_TOMBSTONES) {
+      const oldest = store.deletedIds.values().next().value;
+      if (oldest === undefined) break;
+      store.deletedIds.delete(oldest);
+    }
+  }
+
+  private queueSuperChatEventForCanonical(
+    canonicalRoomKey: string,
+    store: RoomSuperChatStore,
+    upserts: SuperChatItem[],
+    deletedIds: string[],
+    resyncRequired = false
+  ): void {
+    if (!this.emitSuperChat) return;
+    let queuedAny = false;
+    const seenLeaseIds = new Set<string>();
+
+    // Broadcast to EVERY active room entry mapped to this canonical room (covers short + long ID aliases)
+    for (const room of this.rooms.values()) {
+      if (room.canonicalRoomKey !== canonicalRoomKey) continue;
+      for (const lease of room.leases.values()) {
+        if (lease.kind !== 'desktop' || this.rendererHidden || seenLeaseIds.has(lease.leaseId)) {
+          continue;
+        }
+        seenLeaseIds.add(lease.leaseId);
+        const leaseGen = this.leaseGenerationById.get(lease.leaseId) ?? 1;
+        let bucket = this.pendingScByLease.get(lease.leaseId);
+        if (
+          !bucket ||
+          bucket.roomKey !== store.canonicalRoomKey ||
+          bucket.leaseGeneration !== leaseGen
+        ) {
+          bucket = {
+            lease,
+            platform: store.platform,
+            roomKey: store.canonicalRoomKey,
+            leaseGeneration: leaseGen,
+            revision: store.revision,
+            upserts: new Map(),
+            deletedIds: new Set(),
+            resyncRequired,
+          };
+          this.pendingScByLease.set(lease.leaseId, bucket);
+        }
+        bucket.revision = store.revision;
+        if (resyncRequired) bucket.resyncRequired = true;
+        for (const item of upserts) {
+          bucket.deletedIds.delete(item.id);
+          if (bucket.upserts.size >= MAX_ROOM_SUPER_CHATS && !bucket.upserts.has(item.id)) {
+            bucket.resyncRequired = true;
+          } else {
+            bucket.upserts.set(item.id, item);
+          }
+        }
+        for (const delId of deletedIds) {
+          bucket.upserts.delete(delId);
+          if (bucket.deletedIds.size >= MAX_ROOM_SUPER_CHATS) {
+            bucket.resyncRequired = true;
+          } else {
+            bucket.deletedIds.add(delId);
+          }
+        }
+        queuedAny = true;
+      }
+    }
+
+    if (queuedAny && !this.scFlushTimer) {
+      this.scFlushTimer = setTimeout(() => {
+        this.scFlushTimer = null;
+        if (this.pendingScByLease.size === 0 || !this.emitSuperChat) return;
+        const buckets = Array.from(this.pendingScByLease.values());
+        this.pendingScByLease.clear();
+        for (const b of buckets) {
+          if (this.rendererHidden) continue;
+          const ev: SuperChatEvent = {
+            slotIndex: b.lease.slotIndex,
+            platform: b.platform,
+            roomKey: b.roomKey,
+            leaseGeneration: b.leaseGeneration,
+            revision: b.revision,
+            ...(b.upserts.size > 0 ? { upserts: Array.from(b.upserts.values()) } : {}),
+            ...(b.deletedIds.size > 0 ? { deletedIds: Array.from(b.deletedIds.values()) } : {}),
+            ...(b.resyncRequired ? { resyncRequired: true } : {}),
+          };
+          this.emitSuperChat(ev);
+        }
+      }, 80);
+    }
+  }
+
+  private purgePendingDanmakuSuperChats(canonicalRoomKey: string, deletedIds: Set<string>): void {
+    if (deletedIds.size === 0) return;
+    for (const room of this.rooms.values()) {
+      if (room.canonicalRoomKey !== canonicalRoomKey) continue;
+      for (const lease of room.leases.values()) {
+        const bucket = this.pendingByLease.get(lease.leaseId);
+        if (!bucket) continue;
+        bucket.messages = bucket.messages.filter(
+          (m) => !m.superChat || !deletedIds.has(m.superChat.id)
+        );
+      }
+    }
+  }
+
+  private applyDecodedSuperChats(
+    entry: ActiveRoomDanmaku,
+    rawUpserts: DecodedSuperChatUpsert[],
+    deletedIds: string[],
+    options: { projectToDanmaku: boolean; nowMs?: number }
+  ): void {
+    if (rawUpserts.length === 0 && deletedIds.length === 0) return;
+    const nowMs = options.nowMs ?? Date.now();
+    const store = this.getOrCreateSuperChatStore(entry.canonicalRoomKey, entry.platform);
+    const changedUpserts: SuperChatItem[] = [];
+    const projectedLiveItems: SuperChatItem[] = [];
+    const appliedDeletes: string[] = [];
+    const batchDeletedSet = new Set<string>();
+
+    // 1. Apply tombstones first so same-batch add+delete never projects a revoked SC
+    for (const rawDelId of deletedIds) {
+      const delId = rawDelId.trim();
+      if (!delId) continue;
+      batchDeletedSet.add(delId);
+      store.deletedIds.add(delId);
+      if (store.items.delete(delId)) {
+        appliedDeletes.push(delId);
+      }
+    }
+
+    if (batchDeletedSet.size > 0) {
+      this.purgePendingDanmakuSuperChats(store.canonicalRoomKey, batchDeletedSet);
+    }
+
+    // 2. Apply upserts against tombstones and existing items
+    for (const raw of rawUpserts) {
+      const cleanText = normalizeSuperChatText(raw.text);
+      if (!cleanText) continue;
+      const cleanUser = raw.user.trim();
+      const price = normalizeSuperChatPrice(raw.price);
+      const ts = typeof raw.ts === 'number' && Number.isFinite(raw.ts) && raw.ts > 0 ? raw.ts : nowMs;
+      const durationSec =
+        typeof raw.durationSec === 'number' && raw.durationSec > 0
+          ? Math.round(raw.durationSec)
+          : DEFAULT_SUPER_CHAT_DURATION_SEC;
+      const expiresAt =
+        typeof raw.expiresAt === 'number' && Number.isFinite(raw.expiresAt) && raw.expiresAt > 0
+          ? raw.expiresAt
+          : ts + durationSec * 1000;
+      const id =
+        raw.id && raw.id.trim()
+          ? raw.id.trim()
+          : buildSyntheticSuperChatId(entry.platform, cleanUser, cleanText, ts, price);
+
+      if (store.deletedIds.has(id)) continue;
+
+      const isJpn = Boolean(raw.isJpn);
+      const existing = store.items.get(id);
+      if (existing) {
+        if (isJpn && !existing.isJpn) continue;
+        if (
+          existing.item.text === cleanText &&
+          existing.item.user === cleanUser &&
+          existing.item.price === price &&
+          existing.isJpn === isJpn
+        ) {
+          if (expiresAt !== existing.item.expiresAt) {
+            const updated: SuperChatItem = { ...existing.item, expiresAt };
+            existing.item = updated;
+            changedUpserts.push(updated);
+          }
+          continue;
+        }
+      }
+
+      const palette = resolveSuperChatPalette(price, raw.bgColor, raw.headerColor);
+      const item: SuperChatItem = {
+        id,
+        platform: entry.platform,
+        roomKey: store.canonicalRoomKey,
+        user: cleanUser,
+        text: cleanText,
+        ...(price !== undefined ? { price } : {}),
+        priceLabel: formatSuperChatPriceLabel(price),
+        durationSec,
+        receivedSeq: existing?.item.receivedSeq ?? ++this.scSeq,
+        ts,
+        expiresAt,
+        bgColor: sanitizeHexColor(raw.bgColor) || palette.bgColor,
+        headerColor: sanitizeHexColor(raw.headerColor) || palette.headerColor,
+      };
+      store.items.set(id, { item, isJpn });
+      changedUpserts.push(item);
+      if (!existing && options.projectToDanmaku) {
+        projectedLiveItems.push(item);
+      }
+    }
+
+    // Always trim tombstones even when deleting unknown IDs
+    this.trimSuperChatStore(store);
+
+    if (changedUpserts.length === 0 && appliedDeletes.length === 0) return;
+
+    store.revision += 1;
+    store.lastActiveAt = nowMs;
+
+    this.queueSuperChatEventForCanonical(
+      store.canonicalRoomKey,
+      store,
+      changedUpserts,
+      appliedDeletes,
+      false
+    );
+
+    if (options.projectToDanmaku && projectedLiveItems.length > 0) {
+      for (const sc of projectedLiveItems) {
+        if (store.deletedIds.has(sc.id)) continue;
+        this.enqueueRoom(entry, sc.user, sc.text, '#fbbf24', {
+          id: sc.id,
+          price: sc.price,
+          priceLabel: sc.priceLabel,
+          bgColor: sc.bgColor,
+          headerColor: sc.headerColor,
+        });
+      }
+    }
+  }
+
+  private applyDecodedFrameBatch(
+    entry: ActiveRoomDanmaku,
+    batch: DecodedFrameBatch,
+    projectScToDanmaku = true
+  ): void {
+    for (let i = 0; i < batch.messages.length; i++) {
+      const it = batch.messages[i];
+      this.enqueueRoom(entry, it.user, it.text, it.color);
+    }
+    if (batch.superChats.length > 0 || batch.deletedSuperChatIds.length > 0) {
+      this.applyDecodedSuperChats(entry, batch.superChats, batch.deletedSuperChatIds, {
+        projectToDanmaku: projectScToDanmaku,
+      });
+    }
+    if (batch.huyaBoardRefreshHint) {
+      if (entry.onHuyaBoardRefreshHint) {
+        entry.onHuyaBoardRefreshHint();
+      } else {
+        recordDiagnostic(
+          'info',
+          'danmaku',
+          `[huya#${entry.realRoomId || entry.roomId}] 收到虎牙留言板刷新通知 (uri=2001314)`
+        );
+      }
+    }
+  }
+
+  public getSlotSuperChatSnapshot(slotIndex: number): SuperChatSnapshot | null {
+    const leaseId = `desktop:slot-${slotIndex}`;
+    const roomKey = this.leaseToRoomKey.get(leaseId);
+    if (!roomKey) return null;
+    const room = this.rooms.get(roomKey);
+    if (!room) return null;
+    const canonicalKey = this.canonicalByRoomKey.get(roomKey) || room.canonicalRoomKey;
+    const store = this.roomSuperChats.get(canonicalKey);
+    const leaseGeneration = this.leaseGenerationById.get(leaseId) ?? 1;
+    const items = store
+      ? sortSuperChatsNewestFirst(Array.from(store.items.values()).map((r) => r.item)).slice(
+          0,
+          MAX_ROOM_SUPER_CHATS
+        )
+      : [];
+    return {
+      slotIndex,
+      platform: room.platform,
+      roomId: room.realRoomId || room.roomId,
+      roomKey: canonicalKey,
+      leaseGeneration,
+      revision: store?.revision ?? 0,
+      items,
+    };
+  }
+
   private safeTerminateWs(ws: WebSocket | null): void {
     if (!ws) return;
     try {
@@ -798,6 +1161,10 @@ export class DanmakuManager {
       clearTimeout(entry.reconnectTimer);
       entry.reconnectTimer = null;
     }
+    if (entry.scRetryTimer) {
+      clearTimeout(entry.scRetryTimer);
+      entry.scRetryTimer = null;
+    }
     this.safeTerminateWs(entry.ws);
     entry.ws = null;
     if (this.rooms.get(entry.roomKey) === entry) {
@@ -814,6 +1181,11 @@ export class DanmakuManager {
     const roomKey = this.leaseToRoomKey.get(cleanId);
     this.leaseToRoomKey.delete(cleanId);
     this.pendingByLease.delete(cleanId);
+    this.pendingScByLease.delete(cleanId);
+    // Clean up ephemeral cast lease generations; keep desktop slot generations monotonic across stop->start
+    if (!cleanId.startsWith('desktop:')) {
+      this.leaseGenerationById.delete(cleanId);
+    }
     if (!roomKey) return;
 
     const room = this.rooms.get(roomKey);
@@ -856,9 +1228,15 @@ export class DanmakuManager {
   ): Promise<{ ok: boolean; error?: string }> {
     const targetRoomKey = buildDanmakuRoomKey(platform, roomId);
     const prevRoomKey = this.leaseToRoomKey.get(lease.leaseId);
+    const prevGen = this.leaseGenerationById.get(lease.leaseId) ?? 0;
+    const switchedRoom = Boolean(prevRoomKey && prevRoomKey !== targetRoomKey);
 
-    if (prevRoomKey && prevRoomKey !== targetRoomKey) {
+    if (switchedRoom) {
       this.releaseLease(lease.leaseId);
+    }
+    // Advance generation whenever binding a new/re-acquired lease (including after stopSlot -> startSlot)
+    if (prevGen === 0 || !prevRoomKey || switchedRoom) {
+      this.leaseGenerationById.set(lease.leaseId, prevGen + 1);
     }
 
     if (!supportsDirectDanmaku(platform)) {
@@ -886,6 +1264,10 @@ export class DanmakuManager {
     }
 
     const carriedLeases = new Map<string, DanmakuLeaseDescriptor>();
+    const prevCanonicalKey =
+      existingRoom?.canonicalRoomKey ||
+      this.canonicalByRoomKey.get(targetRoomKey) ||
+      targetRoomKey;
     if (existingRoom) {
       for (const [id, l] of existingRoom.leases.entries()) {
         carriedLeases.set(id, l);
@@ -897,6 +1279,7 @@ export class DanmakuManager {
     const token = ++this.seq;
     const entry: ActiveRoomDanmaku = {
       roomKey: targetRoomKey,
+      canonicalRoomKey: prevCanonicalKey,
       platform,
       roomId,
       token,
@@ -944,7 +1327,15 @@ export class DanmakuManager {
       clearTimeout(this.flushTimer);
       this.flushTimer = null;
     }
+    if (this.scFlushTimer) {
+      clearTimeout(this.scFlushTimer);
+      this.scFlushTimer = null;
+    }
     this.pendingByLease.clear();
+    this.pendingScByLease.clear();
+    this.roomSuperChats.clear();
+    this.canonicalByRoomKey.clear();
+    this.leaseGenerationById.clear();
     destroyDouyinSigner();
   }
 
@@ -971,6 +1362,10 @@ export class DanmakuManager {
     if (entry.reconnectTimer) {
       clearTimeout(entry.reconnectTimer);
       entry.reconnectTimer = null;
+    }
+    if (entry.scRetryTimer) {
+      clearTimeout(entry.scRetryTimer);
+      entry.scRetryTimer = null;
     }
     if (entry.retries >= 20) {
       recordDiagnostic(
@@ -1029,8 +1424,10 @@ export class DanmakuManager {
     const resolved = await resolveDouyuRealRid(entry.roomId);
     const rid = resolved.rid || entry.roomId;
     if (entry.stopped) return;
+    this.bindCanonicalRoomKey(entry, 'douyu', rid);
 
     const native = getNativeCore();
+    const useNativeSc = hasNativeSuperChatDecoder(native);
     const pack = (str: string) => {
       if (native) return native.encodeDouyuStt(str);
       const body = Buffer.from(`${str}\0`, 'utf-8');
@@ -1051,7 +1448,7 @@ export class DanmakuManager {
       recordDiagnostic(
         'info',
         'danmaku',
-        `[douyu#${rid}] 弹幕已连接${native ? ' · Rust Core' : ''}`
+        `[douyu#${rid}] 弹幕已连接${useNativeSc ? ' · Rust Core' : ''}`
       );
       this.safeSendWs(ws, pack(`type@=loginreq/roomid@=${rid}/`));
       this.safeSendWs(ws, pack(`type@=joingroup/rid@=${rid}/gid@=-9999/`));
@@ -1066,45 +1463,19 @@ export class DanmakuManager {
         return;
       }
       const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
-      if (native) {
-        const items = native.decodeDouyuFrame(buf);
-        for (let i = 0; i < items.length; i++) {
-          const it = items[i];
-          this.enqueueRoom(entry, it.user, it.text, it.color);
-        }
+      if (useNativeSc && native?.decodeDouyuFrameV2) {
+        const nowMs = Date.now();
+        const res = native.decodeDouyuFrameV2(buf);
+        this.applyDecodedFrameBatch(entry, {
+          messages: res.messages,
+          superChats: convertNativeSuperChats(res.superChats, nowMs),
+          deletedSuperChatIds: res.deletedSuperChatIds,
+          huyaBoardRefreshHint: res.huyaBoardRefreshHint,
+        });
         return;
       }
-      let off = 0;
-      while (off + 12 <= buf.length) {
-        const len = buf.readUInt32LE(off);
-        if (len < 8 || off + 4 + len > buf.length) break;
-        const rawSlice = buf.subarray(off + 12, off + 4 + len - 1);
-        off += 4 + len;
-        if (!rawSlice.includes(DOUYU_CHAT_SIG)) continue;
-        const txt = rawSlice.toString('utf-8');
-        if (txt.includes('type@=chatmsg/') || txt.includes('type@=comm_chatmsg/')) {
-          const isSc = txt.includes('type@=comm_chatmsg/');
-          const nick = (txt.match(/\/nn@=([^/]*)/)?.[1] || '')
-            .replace(/@S/g, '/')
-            .replace(/@A/g, '@');
-          const content = (
-            txt.match(/\/txt@=([^/]*)/)?.[1] ||
-            txt.match(/\/content@=([^/]*)/)?.[1] ||
-            ''
-          )
-            .replace(/@S/g, '/')
-            .replace(/@A/g, '@');
-          const colCode = txt.match(/\/col@=([^/]*)/)?.[1] || '';
-          if (content) {
-            this.enqueueRoom(
-              entry,
-              nick,
-              isSc ? `[SC] ${content}` : content,
-              isSc ? '#fbbf24' : DOUYU_COLORS[colCode]
-            );
-          }
-        }
-      }
+      const batch = decodeDouyuFrameWithSc(buf);
+      this.applyDecodedFrameBatch(entry, batch);
     });
 
     ws.on('close', () => this.scheduleReconnect(entry));
@@ -1186,11 +1557,20 @@ export class DanmakuManager {
         ? `buvid3=${effectiveBuvid3}`
         : '';
 
-    const realRid = Number(roomInfo?.data?.room_id || entry.roomId);
-    if (Number.isFinite(realRid) && realRid > 0) {
-      this.biliRealRidCache.set(entry.roomId, realRid);
+    const resolvedRoomId = Number(roomInfo?.data?.room_id);
+    const cachedRid = this.biliRealRidCache.get(entry.roomId);
+    const realRid =
+      Number.isFinite(resolvedRoomId) && resolvedRoomId > 0
+        ? resolvedRoomId
+        : cachedRid || Number(entry.roomId);
+    if (Number.isFinite(resolvedRoomId) && resolvedRoomId > 0) {
+      this.biliRealRidCache.set(entry.roomId, resolvedRoomId);
+      this.bindCanonicalRoomKey(entry, 'bilibili', String(resolvedRoomId));
+    } else if (cachedRid && cachedRid > 0) {
+      this.bindCanonicalRoomKey(entry, 'bilibili', String(cachedRid));
     }
     const native = getNativeCore();
+    const useNativeSc = hasNativeSuperChatDecoder(native);
     const qs = native
       ? native.signBilibiliWbi(
           { id: String(realRid), type: '0' },
@@ -1230,76 +1610,29 @@ export class DanmakuManager {
     };
 
     const isEntryActive = () => this.isRoomActive(entry, ws);
-
-    const unpack = async (buf: Buffer): Promise<void> => {
-      let off = 0;
-      while (off + 16 <= buf.length) {
-        if (!isEntryActive()) return;
-        const plen = buf.readUInt32BE(off);
-        const hlen = buf.readUInt16BE(off + 4);
-        const ver = buf.readUInt16BE(off + 6);
-        const op = buf.readUInt32BE(off + 8);
-        if (plen < 16 || hlen < 16 || plen < hlen || off + plen > buf.length) break;
-        const body = buf.subarray(off + hlen, off + plen);
-        off += plen;
-        if (op === 5) {
-          if (ver === 2) {
-            try {
-              const inflated = await inflateAsync(body);
-              if (isEntryActive()) await unpack(inflated);
-            } catch {
-              // Ignore malformed deflate
-            }
-          } else if (ver === 3) {
-            try {
-              const decompressed = await brotliDecompressAsync(body);
-              if (isEntryActive()) await unpack(decompressed);
-            } catch {
-              // Ignore malformed brotli
-            }
-            } else {
-              if (!body.includes(BILI_DANMU_SIG) && !body.includes(BILI_SC_SIG)) {
-                continue;
-              }
-              try {
-                const j = JSON.parse(body.toString('utf-8')) as {
-                cmd?: string;
-                info?: unknown[];
-                data?: {
-                  message?: string;
-                  price?: number;
-                  user_info?: { uname?: string };
-                };
-              };
-              const cmd = String(j.cmd || '');
-              if (cmd.startsWith('DANMU_MSG') && Array.isArray(j.info)) {
-                const text = String(j.info[1] || '');
-                const userArr = Array.isArray(j.info[2]) ? j.info[2] : [];
-                const metaArr = Array.isArray(j.info[0]) ? j.info[0] : [];
-                const nick = String(userArr[1] || '');
-                const decColor = Number(metaArr[3] || 0);
-                const hexColor =
-                  decColor && decColor !== 16777215
-                    ? `#${decColor.toString(16).padStart(6, '0')}`
-                    : undefined;
-                this.enqueueRoom(entry, nick, text, hexColor);
-              } else if (cmd.startsWith('SUPER_CHAT_MESSAGE') && j.data?.message) {
-                const nick = String(j.data.user_info?.uname || '');
-                const priceTag = j.data.price ? `¥${j.data.price} ` : '';
-                this.enqueueRoom(
-                  entry,
-                  nick,
-                  `[SC ${priceTag}] ${j.data.message}`,
-                  '#fbbf24'
-                );
-              }
-            } catch {
-              // Ignore non-JSON frames
-            }
-          }
+    const fetchBiliActiveSuperChats = () => {
+      if (!Number.isFinite(realRid) || realRid <= 0) return;
+      void biliFetchJson(
+        `https://api.live.bilibili.com/av/v1/SuperChat/getMessageList?room_id=${encodeURIComponent(String(realRid))}`,
+        {
+          'User-Agent': DESKTOP_UA,
+          Referer: `https://live.bilibili.com/${realRid}`,
+          Origin: 'https://live.bilibili.com',
+          ...(cookieForDanmu ? { Cookie: cookieForDanmu } : {}),
         }
-      }
+      )
+        .then((json) => {
+          if (!isEntryActive()) return;
+          const items = parseBilibiliSuperChatListResponse(json);
+          if (items.length > 0) {
+            this.applyDecodedSuperChats(entry, items, [], { projectToDanmaku: false });
+          }
+        })
+        .catch(() => {
+          // Non-fatal: active SC backfill is best-effort
+        });
     };
+    entry.refreshSuperChats = fetchBiliActiveSuperChats;
 
     const ws = new WebSocket(wsUrl, {
       headers: { 'User-Agent': DESKTOP_UA, Origin: 'https://live.bilibili.com' },
@@ -1313,7 +1646,7 @@ export class DanmakuManager {
       recordDiagnostic(
         'info',
         'danmaku',
-        `[bilibili#${realRid}] 弹幕已连接（${authUid ? `UID ${authUid}` : '游客模式'}${native ? ' · Rust Core' : ''}）`
+        `[bilibili#${realRid}] 弹幕已连接（${authUid ? `UID ${authUid}` : '游客模式'}${useNativeSc ? ' · Rust Core' : ''}）`
       );
       const auth = Buffer.from(
         JSON.stringify({
@@ -1332,20 +1665,27 @@ export class DanmakuManager {
       entry.heartbeatTimer = setInterval(() => {
         this.safeSendWs(ws, pack(2, Buffer.alloc(0)));
       }, 30000);
+      fetchBiliActiveSuperChats();
     });
 
     ws.on('message', (data) => {
       if (!isEntryActive() || !this.shouldDecodeRoom(entry)) return;
       const rawBuf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
-      if (native) {
-        const items = native.decodeBilibiliPacket(rawBuf);
-        for (let i = 0; i < items.length; i++) {
-          const it = items[i];
-          this.enqueueRoom(entry, it.user, it.text, it.color);
-        }
+      if (useNativeSc && native?.decodeBilibiliPacketV2) {
+        const nowMs = Date.now();
+        const res = native.decodeBilibiliPacketV2(rawBuf);
+        this.applyDecodedFrameBatch(entry, {
+          messages: res.messages,
+          superChats: convertNativeSuperChats(res.superChats, nowMs),
+          deletedSuperChatIds: res.deletedSuperChatIds,
+          huyaBoardRefreshHint: res.huyaBoardRefreshHint,
+        });
         return;
       }
-      void unpack(rawBuf);
+      void decodeBilibiliPacketWithSc(rawBuf).then((batch) => {
+        if (!isEntryActive() || !this.shouldDecodeRoom(entry)) return;
+        this.applyDecodedFrameBatch(entry, batch);
+      });
     });
     ws.on('close', () => this.scheduleReconnect(entry));
     ws.on('error', () => {});
@@ -1374,10 +1714,79 @@ export class DanmakuManager {
     if (!ayyuid) {
       throw new Error('未获取到虎牙主播 UID');
     }
+    this.bindCanonicalRoomKey(entry, 'huya', numericRid);
 
     const native = getNativeCore();
+    const useNativeSc = hasNativeSuperChatDecoder(native);
     const ws = new WebSocket('wss://cdnws.api.huya.com/');
     entry.ws = ws;
+
+    let huyaBoardInFlight = false;
+    let huyaBoardQueued = false;
+    let huyaBoardQueuedLive = false;
+    const fetchHuyaBoardOnce = async (projectLive: boolean): Promise<number> => {
+      if (!this.isRoomActive(entry, ws)) return 0;
+      const reqFrame = encodeHuyaMessageBoardWupRequest(String(ayyuid));
+      const resp = await fetchWithTimeout(
+        'https://wup.huya.com',
+        {
+          method: 'POST',
+          headers: {
+            'User-Agent': DESKTOP_UA,
+            'Content-Type': 'application/octet-stream',
+            Origin: 'https://www.huya.com',
+            Referer: 'https://www.huya.com/',
+          },
+          body: new Uint8Array(reqFrame),
+        },
+        3500
+      );
+      if (!resp.ok || !this.isRoomActive(entry, ws)) return 0;
+      const buf = Buffer.from(await resp.arrayBuffer());
+      if (!this.isRoomActive(entry, ws)) return 0;
+      const items = decodeHuyaMessageBoardWupResponse(buf);
+      if (items.length === 0) return 0;
+      const storeBefore = this.roomSuperChats.get(entry.canonicalRoomKey);
+      const prevRev = storeBefore?.revision ?? 0;
+      this.applyDecodedSuperChats(entry, items, [], { projectToDanmaku: projectLive });
+      const storeAfter = this.roomSuperChats.get(entry.canonicalRoomKey);
+      return (storeAfter?.revision ?? 0) > prevRev ? items.length : 0;
+    };
+
+    const scheduleHuyaSuperChatRefresh = (projectLive: boolean, retryOnEmpty = false): void => {
+      if (!this.isRoomActive(entry, ws)) return;
+      if (huyaBoardInFlight) {
+        huyaBoardQueued = true;
+        if (projectLive) huyaBoardQueuedLive = true;
+        return;
+      }
+      huyaBoardInFlight = true;
+      void fetchHuyaBoardOnce(projectLive)
+        .then((addedOrUpdated) => {
+          if (retryOnEmpty && addedOrUpdated === 0 && this.isRoomActive(entry, ws)) {
+            if (entry.scRetryTimer) clearTimeout(entry.scRetryTimer);
+            entry.scRetryTimer = setTimeout(() => {
+              entry.scRetryTimer = null;
+              scheduleHuyaSuperChatRefresh(projectLive, false);
+            }, 1200);
+          }
+        })
+        .catch(() => {
+          // Non-fatal: Huya WUP message board fetch is best-effort
+        })
+        .finally(() => {
+          huyaBoardInFlight = false;
+          if (huyaBoardQueued && this.isRoomActive(entry, ws)) {
+            const nextLive = huyaBoardQueuedLive;
+            huyaBoardQueued = false;
+            huyaBoardQueuedLive = false;
+            scheduleHuyaSuperChatRefresh(nextLive, false);
+          }
+        });
+    };
+
+    entry.refreshSuperChats = () => scheduleHuyaSuperChatRefresh(false, false);
+    entry.onHuyaBoardRefreshHint = () => scheduleHuyaSuperChatRefresh(true, true);
 
     ws.on('open', () => {
       if (!this.isRoomActive(entry, ws)) return;
@@ -1386,7 +1795,7 @@ export class DanmakuManager {
       recordDiagnostic(
         'info',
         'danmaku',
-        `[huya#${numericRid}] 弹幕已连接${native ? ' · Rust Core' : ''}`
+        `[huya#${numericRid}] 弹幕已连接${useNativeSc ? ' · Rust Core' : ''}`
       );
       if (native) {
         this.safeSendWs(ws, native.encodeHuyaJoin(String(ayyuid)));
@@ -1395,6 +1804,7 @@ export class DanmakuManager {
         entry.heartbeatTimer = setInterval(() => {
           this.safeSendWs(ws, hbPayload);
         }, 55000);
+        scheduleHuyaSuperChatRefresh(false, false);
         return;
       }
       const groupReq = Buffer.concat([
@@ -1406,6 +1816,7 @@ export class DanmakuManager {
       entry.heartbeatTimer = setInterval(() => {
         this.safeSendWs(ws, Buffer.concat([tarsWriteInt(0, 1), tarsWriteBytes(1, Buffer.alloc(0))]));
       }, 55000);
+      scheduleHuyaSuperChatRefresh(false, false);
     });
 
     ws.on('message', (data) => {
@@ -1413,67 +1824,21 @@ export class DanmakuManager {
         return;
       }
       const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
-      if (native) {
-        const items = native.decodeHuyaFrame(buf);
-        for (let i = 0; i < items.length; i++) {
-          const it = items[i];
-          this.enqueueRoom(entry, it.user, it.text, it.color);
-        }
+      if (useNativeSc && native?.decodeHuyaFrameV2) {
+        const nowMs = Date.now();
+        const res = native.decodeHuyaFrameV2(buf);
+        this.applyDecodedFrameBatch(entry, {
+          messages: res.messages,
+          superChats: convertNativeSuperChats(res.superChats, nowMs),
+          deletedSuperChatIds: res.deletedSuperChatIds,
+          huyaBoardRefreshHint: res.huyaBoardRefreshHint,
+        });
         return;
       }
-      void (async () => {
-        try {
-          const cf = tarsReadFields(buf);
-          const cmdType = Number(cf.get(0) ?? -1);
-          const vData = cf.get(1);
-          if ((cmdType === 7 || cmdType === 22) && Buffer.isBuffer(vData)) {
-            const pf = tarsReadFields(vData);
-            const uri = Number(pf.get(1) ?? 0);
-            let payload = pf.get(2);
-            const protocolType = Number(pf.get(4) ?? 0);
-            if (uri === 1400 && Buffer.isBuffer(payload)) {
-              if (protocolType === 1) {
-                try {
-                  payload = await inflateAsync(payload);
-                } catch {
-                  // Ignore
-                }
-                if (!this.isRoomActive(entry, ws)) {
-                  return;
-                }
-              }
-              const notice = tarsReadFields(payload);
-              const userBuf = notice.get(0);
-              const content = notice.get(3);
-              const formatBuf = notice.get(6);
-              let nick = '';
-              if (Buffer.isBuffer(userBuf)) {
-                try {
-                  nick = String(tarsReadFields(userBuf).get(2) || '');
-                } catch {
-                  nick = '';
-                }
-              }
-              let color: string | undefined;
-              if (Buffer.isBuffer(formatBuf)) {
-                try {
-                  const fontColor = Number(tarsReadFields(formatBuf).get(0) ?? -1);
-                  if (fontColor > 0 && fontColor !== 16777215) {
-                    color = `#${fontColor.toString(16).padStart(6, '0')}`;
-                  }
-                } catch {
-                  color = undefined;
-                }
-              }
-              if (typeof content === 'string' && content && nick !== '系统消息') {
-                this.enqueueRoom(entry, nick, content, color);
-              }
-            }
-          }
-        } catch {
-          // Ignore malformed Tars frame
-        }
-      })();
+      void decodeHuyaFrameWithSc(buf).then((batch) => {
+        if (!this.isRoomActive(entry, ws) || !this.shouldDecodeRoom(entry)) return;
+        this.applyDecodedFrameBatch(entry, batch);
+      });
     });
 
     ws.on('close', () => this.scheduleReconnect(entry));

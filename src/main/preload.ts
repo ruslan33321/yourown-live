@@ -15,6 +15,7 @@ import type {
   LiveStatusCheckItem,
   PersistedState,
   PlatformId,
+  SuperChatEvent,
   TrayAction,
   UpdateDownloadOptions,
   UpdateDownloadProgress,
@@ -71,6 +72,8 @@ const api: LiveHubAPI = {
     forceReconnect?: boolean
   ) => ipcRenderer.invoke('livehub:start-danmaku', slotIndex, platform, roomId, forceReconnect),
   stopDanmaku: (slotIndex: number) => ipcRenderer.invoke('livehub:stop-danmaku', slotIndex),
+  getSuperChatSnapshot: (slotIndex: number) =>
+    ipcRenderer.invoke('livehub:get-superchat-snapshot', slotIndex),
   sendDanmaku: (platform: PlatformId, roomId: string, text: string) =>
     ipcRenderer.invoke('livehub:send-danmaku', platform, roomId, text),
   setWindowTheme: (isDark: boolean) => ipcRenderer.invoke('livehub:set-window-theme', isDark),
@@ -150,6 +153,15 @@ const api: LiveHubAPI = {
     ipcRenderer.on('livehub:danmaku-batch', listener);
     return () => {
       ipcRenderer.removeListener('livehub:danmaku-batch', listener);
+    };
+  },
+  onSuperChatEvent: (callback: (ev: SuperChatEvent) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, ev: SuperChatEvent) => {
+      callback(ev);
+    };
+    ipcRenderer.on('livehub:superchat-event', listener);
+    return () => {
+      ipcRenderer.removeListener('livehub:superchat-event', listener);
     };
   },
   onDanmakuStatus: (callback: (ev: DanmakuStatusEvent) => void) => {

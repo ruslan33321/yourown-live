@@ -563,17 +563,19 @@ export function Sidebar({
           {pendingRoomId && (
             <div className="platform-picker">
               <span className="platform-picker-label">选择平台</span>
-              {PLATFORM_LIST.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  className="platform-chip"
-                  style={{ color: p.color, background: p.bgTint }}
-                  onClick={() => handlePickPlatform(p.id)}
-                >
-                  {p.shortName}
-                </button>
-              ))}
+              <div className="platform-picker-chips">
+                {PLATFORM_LIST.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className="platform-chip"
+                    style={{ color: p.color, background: p.bgTint }}
+                    onClick={() => handlePickPlatform(p.id)}
+                  >
+                    {p.shortName}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
 
@@ -896,7 +898,9 @@ export function Sidebar({
                 }
               >
                 <span
-                  className={`channel-avatar ${liveState === 'live' ? 'is-live' : ''}`}
+                  className={`channel-avatar ${liveState === 'live' ? 'is-live' : ''} ${
+                    meta.shortName.length >= 3 ? 'is-compact' : ''
+                  }`}
                   style={{ color: meta.color, background: meta.bgTint }}
                 >
                   {meta.shortName}
@@ -1083,41 +1087,45 @@ export function Sidebar({
 
       <div className="sidebar-auth-footer">
         <div className="sidebar-auth-grid">
-          {PLATFORM_LIST.map((p) => {
-            const info = authStatus[p.id];
-            return (
-              <button
-                key={p.id}
-                className={`sidebar-auth-pill ${info?.loggedIn ? 'logged-in' : ''}`}
-                style={{ '--pf-color': p.color } as React.CSSProperties}
-                onClick={() => onLoginPlatform(p.id)}
-                title={
-                  info?.loggedIn
-                    ? `${p.name} 已登录（${info.accountHint || 'Cookie 已生效'}），点击可管理或切换账号`
-                    : p.id === 'xiaohongshu'
-                      ? `${p.name} 未登录 · 点击扫码登录同步直播广场关注与网页互动`
-                      : `${p.name} 未登录 · 点击扫码登录解锁蓝光 / 原画`
-                }
-              >
-                <span className={`auth-dot ${info?.loggedIn ? 'online' : ''}`} />
-                <span className="sidebar-auth-name">{p.shortName}</span>
-              </button>
-            );
-          })}
-          <button
-            className="sidebar-auth-manage"
-            onClick={onOpenWatchStats}
-            title="观看时长统计 · 查看各主播累计陪伴时长与排行"
-          >
-            <BarChart3 size={14} />
-          </button>
-          <button
-            className="sidebar-auth-manage"
-            onClick={onOpenLoginModal}
-            title="账号登录管理 · 收藏备份 · 连接诊断"
-          >
-            <Settings2 size={14} />
-          </button>
+          <div className="sidebar-auth-pills">
+            {PLATFORM_LIST.map((p) => {
+              const info = authStatus[p.id];
+              return (
+                <button
+                  key={p.id}
+                  className={`sidebar-auth-pill ${info?.loggedIn ? 'logged-in' : ''}`}
+                  style={{ '--pf-color': p.color } as React.CSSProperties}
+                  onClick={() => onLoginPlatform(p.id)}
+                  title={
+                    info?.loggedIn
+                      ? `${p.name} 已登录（${info.accountHint || 'Cookie 已生效'}），点击可管理或切换账号`
+                      : p.id === 'xiaohongshu'
+                        ? `${p.name} 未登录 · 点击扫码登录同步直播广场关注与网页互动`
+                        : `${p.name} 未登录 · 点击扫码登录解锁蓝光 / 原画`
+                  }
+                >
+                  <span className={`auth-dot ${info?.loggedIn ? 'online' : ''}`} />
+                  <span className="sidebar-auth-name">{p.shortName}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="sidebar-auth-actions">
+            <button
+              className="sidebar-auth-manage"
+              onClick={onOpenWatchStats}
+              title="观看时长统计 · 查看各主播累计陪伴时长与排行"
+            >
+              <BarChart3 size={14} />
+            </button>
+            <button
+              className="sidebar-auth-manage"
+              onClick={onOpenLoginModal}
+              title="账号登录管理 · 收藏备份 · 连接诊断"
+            >
+              <Settings2 size={14} />
+            </button>
+          </div>
         </div>
       </div>
 

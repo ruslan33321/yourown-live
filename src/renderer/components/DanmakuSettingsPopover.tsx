@@ -33,12 +33,14 @@ interface DanmakuSettingsPopoverProps {
   speed: number;
   mode: DanmakuMode;
   blockKeywords: string[];
+  showSuperChat?: boolean;
   onChangeArea: (area: DanmakuArea) => void;
   onChangeOpacity: (opacity: number) => void;
   onChangeFontSize: (size: number) => void;
   onChangeSpeed: (speed: number) => void;
   onChangeMode: (mode: DanmakuMode) => void;
   onChangeBlockKeywords: (keywords: string[]) => void;
+  onChangeShowSuperChat?: (show: boolean) => void;
 }
 
 export function DanmakuSettingsPopover({
@@ -49,12 +51,14 @@ export function DanmakuSettingsPopover({
   speed,
   mode,
   blockKeywords,
+  showSuperChat = true,
   onChangeArea,
   onChangeOpacity,
   onChangeFontSize,
   onChangeSpeed,
   onChangeMode,
   onChangeBlockKeywords,
+  onChangeShowSuperChat,
 }: DanmakuSettingsPopoverProps) {
   const [kwInput, setKwInput] = useState('');
 
@@ -165,6 +169,28 @@ export function DanmakuSettingsPopover({
             )}
             onChange={(e) => onChangeSpeed(Number(e.target.value) / 100)}
           />
+        </div>
+      )}
+
+      {onChangeShowSuperChat && (
+        <div className="dm-style-row">
+          <span className="dm-style-label">醒目留言 (SC)</span>
+          <div className="dm-area-segment two-col">
+            <button
+              type="button"
+              className={`dm-area-btn ${showSuperChat ? 'active' : ''}`}
+              onClick={() => onChangeShowSuperChat(true)}
+            >
+              显示
+            </button>
+            <button
+              type="button"
+              className={`dm-area-btn ${!showSuperChat ? 'active' : ''}`}
+              onClick={() => onChangeShowSuperChat(false)}
+            >
+              隐藏
+            </button>
+          </div>
         </div>
       )}
 

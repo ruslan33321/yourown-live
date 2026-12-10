@@ -103,6 +103,7 @@ export interface AppSettings {
   danmakuSpeed?: number;
   danmakuMode?: DanmakuMode;
   danmakuBlockKeywords?: string[];
+  danmakuShowSuperChat?: boolean;
   theme?: ThemeMode;
   channelSortMode?: ChannelSortMode;
   customGroups?: string[];
@@ -243,6 +244,51 @@ export interface DirectStreamResult {
   error?: string;
 }
 
+export interface SuperChatBadgeMeta {
+  id: string;
+  price?: number;
+  priceLabel: string;
+  bgColor?: string;
+  headerColor?: string;
+}
+
+export interface SuperChatItem {
+  id: string;
+  platform: PlatformId;
+  roomKey: string;
+  user: string;
+  text: string;
+  price?: number;
+  priceLabel: string;
+  durationSec?: number;
+  receivedSeq?: number;
+  ts: number;
+  expiresAt?: number;
+  bgColor?: string;
+  headerColor?: string;
+}
+
+export interface SuperChatSnapshot {
+  slotIndex: number;
+  platform: PlatformId;
+  roomId: string;
+  roomKey: string;
+  leaseGeneration: number;
+  revision: number;
+  items: SuperChatItem[];
+}
+
+export interface SuperChatEvent {
+  slotIndex: number;
+  platform: PlatformId;
+  roomKey: string;
+  leaseGeneration: number;
+  revision: number;
+  upserts?: SuperChatItem[];
+  deletedIds?: string[];
+  resyncRequired?: boolean;
+}
+
 export interface DanmakuMessage {
   id: string;
   slotIndex: number;
@@ -250,6 +296,7 @@ export interface DanmakuMessage {
   user: string;
   text: string;
   color?: string;
+  superChat?: SuperChatBadgeMeta;
   ts: number;
 }
 
@@ -655,6 +702,7 @@ export interface LiveHubAPI {
     forceReconnect?: boolean
   ) => Promise<{ ok: boolean; error?: string }>;
   stopDanmaku: (slotIndex: number) => Promise<void>;
+  getSuperChatSnapshot: (slotIndex: number) => Promise<SuperChatSnapshot | null>;
   sendDanmaku: (
     platform: PlatformId,
     roomId: string,
@@ -702,6 +750,7 @@ export interface LiveHubAPI {
     callback: (payload: { status: AuthStatusMap; changedPlatform?: PlatformId }) => void
   ) => () => void;
   onDanmakuBatch: (callback: (batch: DanmakuMessage[]) => void) => () => void;
+  onSuperChatEvent: (callback: (ev: SuperChatEvent) => void) => () => void;
   onDanmakuStatus: (callback: (ev: DanmakuStatusEvent) => void) => () => void;
   onDiagnosticLog: (callback: (entry: DiagnosticLogEntry) => void) => () => void;
   onTrayAction: (callback: (action: TrayAction) => void) => () => void;

@@ -82,6 +82,7 @@ interface SplitGridProps {
   onChangeDanmakuSpeed: (speed: number) => void;
   onChangeDanmakuMode: (mode: DanmakuMode) => void;
   onChangeDanmakuBlockKeywords: (keywords: string[]) => void;
+  onChangeDanmakuShowSuperChat: (show: boolean) => void;
   castTargetSlotIndex?: number | null;
   castSuspendedSlotIndex?: number | null;
   castTvDeviceLabel?: string;
@@ -131,6 +132,7 @@ export function SplitGrid({
   onChangeDanmakuSpeed,
   onChangeDanmakuMode,
   onChangeDanmakuBlockKeywords,
+  onChangeDanmakuShowSuperChat,
   castTargetSlotIndex = null,
   castSuspendedSlotIndex = null,
   castTvDeviceLabel,
@@ -331,12 +333,14 @@ export function SplitGrid({
               danmakuSpeed={settings.danmakuSpeed ?? 1}
               danmakuMode={settings.danmakuMode ?? 'scroll'}
               danmakuBlockKeywords={settings.danmakuBlockKeywords ?? []}
+              danmakuShowSuperChat={settings.danmakuShowSuperChat !== false}
               onChangeDanmakuArea={onChangeDanmakuArea}
               onChangeDanmakuOpacity={onChangeDanmakuOpacity}
               onChangeDanmakuFontSize={onChangeDanmakuFontSize}
               onChangeDanmakuSpeed={onChangeDanmakuSpeed}
               onChangeDanmakuMode={onChangeDanmakuMode}
               onChangeDanmakuBlockKeywords={onChangeDanmakuBlockKeywords}
+              onChangeDanmakuShowSuperChat={onChangeDanmakuShowSuperChat}
               onUpdatePanePrefs={onUpdatePanePrefs}
               onToggleMaximize={onToggleMaximize}
               onToggleFullscreen={onToggleFullscreen}

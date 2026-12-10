@@ -157,6 +157,11 @@ const danmakuManager = new DanmakuManager(
     }
   },
   {
+    emitSuperChat: (ev) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('livehub:superchat-event', ev);
+      }
+    },
     emitStatus: (ev) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('livehub:danmaku-status', ev);
@@ -2433,6 +2438,9 @@ async function resolveShortLiveInput(
     return castServer.stopAllCasting();
   });
 
+  const isValidDesktopSlot = (slot: unknown): slot is number =>
+    typeof slot === 'number' && Number.isInteger(slot) && slot >= 0 && slot <= 3;
+
   ipcMain.handle(
     'livehub:start-danmaku',
     async (
@@ -2442,12 +2450,21 @@ async function resolveShortLiveInput(
       roomId: string,
       forceReconnect?: boolean
     ) => {
+      if (!isValidDesktopSlot(slotIndex)) {
+        return { ok: false, error: '无效的分屏槽位' };
+      }
       return danmakuManager.startSlot(slotIndex, platform, roomId, Boolean(forceReconnect));
     }
   );
 
   ipcMain.handle('livehub:stop-danmaku', (_event, slotIndex: number) => {
+    if (!isValidDesktopSlot(slotIndex)) return;
     danmakuManager.stopSlot(slotIndex);
+  });
+
+  ipcMain.handle('livehub:get-superchat-snapshot', (_event, slotIndex: number) => {
+    if (!isValidDesktopSlot(slotIndex)) return null;
+    return danmakuManager.getSlotSuperChatSnapshot(slotIndex);
   });
 
   ipcMain.handle(

@@ -8,10 +8,13 @@ use std::io::Read;
 const MAX_DECOMPRESSED_BYTES: usize = 4 * 1024 * 1024;
 const MAX_BILI_RECURSION: usize = 4;
 const MAX_MESSAGES_PER_PACKET: usize = 200;
+const MAX_SUPER_CHATS_PER_PACKET: usize = 50;
+const MAX_SC_TEXT_CHARS: usize = 240;
 const MAX_PROTO_FIELDS: usize = 2048;
 const MAX_TARS_DEPTH: usize = 16;
 
 const DOUYU_CHAT_SIG: &[u8] = b"chatmsg/";
+const DOUYU_VOICE_TRLT_SIG: &[u8] = b"voice_trlt/";
 const BILI_DANMU_SIG: &[u8] = b"\"DANMU_MSG";
 const BILI_SC_SIG: &[u8] = b"\"SUPER_CHAT_MESSAGE";
 const DOUYIN_CHAT_SIG: &[u8] = b"WebcastChatMessage";
@@ -22,6 +25,30 @@ pub struct NativeDanmakuItem {
     pub user: String,
     pub text: String,
     pub color: Option<String>,
+}
+
+#[napi(object)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct NativeSuperChatItem {
+    pub id: Option<String>,
+    pub user: String,
+    pub text: String,
+    pub price: Option<f64>,
+    pub duration_sec: Option<u32>,
+    pub remain_sec: Option<u32>,
+    pub ts: Option<f64>,
+    pub expires_at: Option<f64>,
+    pub header_color: Option<String>,
+    pub is_jpn: Option<bool>,
+}
+
+#[napi(object)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NativeFrameDecodeResult {
+    pub messages: Vec<NativeDanmakuItem>,
+    pub super_chats: Vec<NativeSuperChatItem>,
+    pub deleted_super_chat_ids: Vec<String>,
+    pub huya_board_refresh_hint: Option<bool>,
 }
 
 #[napi(object)]
@@ -42,20 +69,19 @@ fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 #[inline]
-fn normalize_text(raw: &str) -> String {
+fn normalize_text_limit(raw: &str, max_chars: usize) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return String::new();
     }
-    // Fast path (~99% of live chat): short text without control whitespace or multi-space runs
-    if trimmed.len() <= 80
+    if trimmed.len() <= max_chars
         && !trimmed.bytes().any(|b| matches!(b, b'\t' | b'\n' | b'\r'))
         && !trimmed.as_bytes().windows(2).any(|w| w == b"  ")
     {
         return trimmed.to_string();
     }
 
-    let mut out = String::with_capacity(trimmed.len().min(120));
+    let mut out = String::with_capacity(trimmed.len().min(max_chars.saturating_mul(2)));
     let mut in_ws = false;
     let mut char_count = 0usize;
     for ch in trimmed.chars() {
@@ -68,18 +94,28 @@ fn normalize_text(raw: &str) -> String {
                 out.push(' ');
                 char_count += 1;
                 in_ws = false;
-                if char_count >= 80 {
+                if char_count >= max_chars {
                     break;
                 }
             }
             out.push(ch);
             char_count += 1;
-            if char_count >= 80 {
+            if char_count >= max_chars {
                 break;
             }
         }
     }
     out
+}
+
+#[inline]
+fn normalize_text(raw: &str) -> String {
+    normalize_text_limit(raw, 80)
+}
+
+#[inline]
+fn normalize_sc_text(raw: &str) -> String {
+    normalize_text_limit(raw, MAX_SC_TEXT_CHARS)
 }
 
 fn read_bounded_with_budget<R: Read>(
@@ -110,7 +146,70 @@ fn unescape_douyu_stt(raw: &str) -> String {
     if !raw.contains('@') {
         return raw.to_string();
     }
-    raw.replace("@S", "/").replace("@A", "@")
+    let bytes = raw.as_bytes();
+    let mut out = String::with_capacity(raw.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'@' && i + 1 < bytes.len() {
+            if bytes[i + 1] == b'S' {
+                out.push('/');
+                i += 2;
+                continue;
+            }
+            if bytes[i + 1] == b'A' {
+                out.push('@');
+                i += 2;
+                continue;
+            }
+        }
+        let Some(ch) = raw[i..].chars().next() else {
+            break;
+        };
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn parse_douyu_stt_map(raw: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    for seg in raw.split('/') {
+        if seg.is_empty() {
+            continue;
+        }
+        if let Some(eq) = seg.find("@=") {
+            if eq > 0 {
+                let k = unescape_douyu_stt(&seg[..eq]);
+                let v = unescape_douyu_stt(&seg[eq + 2..]);
+                map.insert(k, v);
+            }
+        }
+    }
+    map
+}
+
+fn parse_positive_f64_fen(raw: Option<&String>) -> Option<f64> {
+    let n = raw?.trim().parse::<f64>().ok()?;
+    if !n.is_finite() || n <= 0.0 {
+        return None;
+    }
+    Some(n.round() / 100.0)
+}
+
+fn parse_ts_ms_str(raw: Option<&String>) -> Option<f64> {
+    let n = raw?.trim().parse::<f64>().ok()?;
+    if !n.is_finite() || n <= 0.0 {
+        return None;
+    }
+    Some(if n < 10_000_000_000.0 { n * 1000.0 } else { n })
+}
+
+fn parse_positive_u32_str(raw: Option<&String>) -> Option<u32> {
+    let n = raw?.trim().parse::<u64>().ok()?;
+    if n == 0 {
+        return None;
+    }
+    u32::try_from(n).ok()
 }
 
 #[inline]
@@ -223,6 +322,178 @@ pub fn decode_douyu_frame(buf: Buffer) -> Vec<NativeDanmakuItem> {
     let mut out = Vec::new();
     decode_douyu_slice(&buf, &mut out);
     out
+}
+
+pub fn decode_douyu_slice_v2(buf: &[u8]) -> NativeFrameDecodeResult {
+    let mut res = NativeFrameDecodeResult::default();
+    let mut off = 0usize;
+    while off.saturating_add(12) <= buf.len() {
+        let len = u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]) as usize;
+        let Some(frame_end) = off.checked_add(4).and_then(|v| v.checked_add(len)) else {
+            break;
+        };
+        if len < 8 || frame_end > buf.len() {
+            break;
+        }
+        let payload_end = if frame_end > off + 12 && buf[frame_end - 1] == 0 {
+            frame_end - 1
+        } else {
+            frame_end
+        };
+        let Some(raw_slice) = buf.get(off + 12..payload_end) else {
+            break;
+        };
+        off = frame_end;
+
+        if !contains_subslice(raw_slice, DOUYU_CHAT_SIG)
+            && !contains_subslice(raw_slice, DOUYU_VOICE_TRLT_SIG)
+        {
+            continue;
+        }
+        let Ok(txt) = std::str::from_utf8(raw_slice) else {
+            continue;
+        };
+        let obj = parse_douyu_stt_map(txt);
+        match obj.get("type").map(String::as_str) {
+            Some("chatmsg") => {
+                if res.messages.len() >= MAX_MESSAGES_PER_PACKET {
+                    continue;
+                }
+                let clean = obj.get("txt").map(|s| normalize_text(s)).unwrap_or_default();
+                if clean.is_empty() {
+                    continue;
+                }
+                let user = obj.get("nn").map(|s| s.trim().to_string()).unwrap_or_default();
+                let color = obj.get("col").and_then(|c| map_douyu_color(c));
+                res.messages.push(NativeDanmakuItem {
+                    user,
+                    text: clean,
+                    color,
+                });
+            }
+            Some("comm_chatmsg") => {
+                if res.super_chats.len() >= MAX_SUPER_CHATS_PER_PACKET {
+                    continue;
+                }
+                let nested = obj
+                    .get("chatmsg")
+                    .map(|s| parse_douyu_stt_map(s))
+                    .unwrap_or_default();
+                let raw_text = nested
+                    .get("txt")
+                    .or_else(|| nested.get("content"))
+                    .or_else(|| obj.get("txt"))
+                    .or_else(|| obj.get("content"))
+                    .map(String::as_str)
+                    .unwrap_or("");
+                let clean = normalize_sc_text(raw_text);
+                if clean.is_empty() {
+                    continue;
+                }
+                let user = nested
+                    .get("nn")
+                    .or_else(|| obj.get("nn"))
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default();
+                let price = parse_positive_f64_fen(
+                    obj.get("cprice")
+                        .or_else(|| obj.get("price"))
+                        .or_else(|| nested.get("cprice")),
+                );
+                let ts = parse_ts_ms_str(obj.get("now"));
+                let duration_sec = parse_positive_u32_str(obj.get("cet")).or(Some(60));
+                let expires_at = ts.and_then(|t| duration_sec.map(|d| t + (d as f64) * 1000.0));
+                let id = obj
+                    .get("cid")
+                    .or_else(|| nested.get("cid"))
+                    .or_else(|| obj.get("id"))
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| format!("douyu:{}", s.trim()));
+                res.super_chats.push(NativeSuperChatItem {
+                    id,
+                    user,
+                    text: clean,
+                    price,
+                    duration_sec,
+                    remain_sec: None,
+                    ts,
+                    expires_at,
+                    header_color: None,
+                    is_jpn: None,
+                });
+            }
+            Some("voice_trlt") => {
+                if let Some(list_raw) = obj.get("list") {
+                    let raw_entries: Vec<String> = list_raw
+                        .split('/')
+                        .filter(|s| !s.is_empty())
+                        .map(unescape_douyu_stt)
+                        .collect();
+                    let candidates: Vec<HashMap<String, String>> =
+                        if raw_entries.iter().any(|el| el.contains("@=") && el.contains('/')) {
+                            raw_entries.iter().map(|el| parse_douyu_stt_map(el)).collect()
+                        } else if list_raw.contains("@=") {
+                            vec![parse_douyu_stt_map(list_raw)]
+                        } else {
+                            Vec::new()
+                        };
+                    for item in candidates {
+                        if res.super_chats.len() >= MAX_SUPER_CHATS_PER_PACKET {
+                            break;
+                        }
+                        let raw_text = item
+                            .get("content")
+                            .or_else(|| item.get("txt"))
+                            .map(String::as_str)
+                            .unwrap_or("");
+                        let clean = normalize_sc_text(raw_text);
+                        if clean.is_empty() {
+                            continue;
+                        }
+                        let user = item
+                            .get("un")
+                            .or_else(|| item.get("nn"))
+                            .map(|s| s.trim().to_string())
+                            .unwrap_or_default();
+                        let price = parse_positive_f64_fen(
+                            item.get("realPrice").or_else(|| item.get("price")),
+                        );
+                        let ts = parse_ts_ms_str(item.get("acptime"));
+                        let expires_at = parse_ts_ms_str(item.get("etime"));
+                        let duration_sec = match (ts, expires_at) {
+                            (Some(s), Some(e)) if e > s => Some(((e - s) / 1000.0).round().max(1.0) as u32),
+                            _ => Some(60),
+                        };
+                        let id = item
+                            .get("id")
+                            .or_else(|| item.get("chatId"))
+                            .or_else(|| item.get("cid"))
+                            .filter(|s| !s.trim().is_empty())
+                            .map(|s| format!("douyu:vt:{}", s.trim()));
+                        res.super_chats.push(NativeSuperChatItem {
+                            id,
+                            user,
+                            text: clean,
+                            price,
+                            duration_sec,
+                            remain_sec: None,
+                            ts,
+                            expires_at,
+                            header_color: None,
+                            is_jpn: None,
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    res
+}
+
+#[napi]
+pub fn decode_douyu_frame_v2(buf: Buffer) -> NativeFrameDecodeResult {
+    decode_douyu_slice_v2(&buf)
 }
 
 // ==================== 2. Bilibili WBI + Brotli/Zlib Wire Codec ====================
@@ -377,6 +648,204 @@ pub fn decode_bilibili_packet(buf: Buffer) -> Vec<NativeDanmakuItem> {
     out
 }
 
+fn json_to_string_id(v: &Value) -> Option<String> {
+    if let Some(s) = v.as_str() {
+        let t = s.trim();
+        return if t.is_empty() { None } else { Some(t.to_string()) };
+    }
+    if let Some(n) = v.as_u64() {
+        return Some(n.to_string());
+    }
+    v.as_i64().filter(|n| *n > 0).map(|n| n.to_string())
+}
+
+fn json_to_f64_pos(v: &Value) -> Option<f64> {
+    let n = v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()))?;
+    if !n.is_finite() || n <= 0.0 {
+        return None;
+    }
+    Some(n)
+}
+
+fn decode_bilibili_slice_v2_bounded(
+    buf: &[u8],
+    depth: usize,
+    remaining_budget: &mut usize,
+    res: &mut NativeFrameDecodeResult,
+) {
+    if depth > MAX_BILI_RECURSION {
+        return;
+    }
+    let mut off = 0usize;
+    while off.saturating_add(16) <= buf.len() {
+        let plen = u32::from_be_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]) as usize;
+        let hlen = u16::from_be_bytes([buf[off + 4], buf[off + 5]]) as usize;
+        let ver = u16::from_be_bytes([buf[off + 6], buf[off + 7]]);
+        let op = u32::from_be_bytes([buf[off + 8], buf[off + 9], buf[off + 10], buf[off + 11]]);
+
+        let Some(frame_end) = off.checked_add(plen) else {
+            break;
+        };
+        if plen < 16 || hlen < 16 || plen < hlen || frame_end > buf.len() {
+            break;
+        }
+        let Some(body) = buf.get(off + hlen..frame_end) else {
+            break;
+        };
+        off = frame_end;
+
+        if op != 5 {
+            continue;
+        }
+
+        if ver == 2 {
+            if depth >= MAX_BILI_RECURSION {
+                continue;
+            }
+            let decoder = ZlibDecoder::new(body);
+            if let Some(inflated) =
+                read_bounded_with_budget(decoder, body.len().saturating_mul(3), remaining_budget)
+            {
+                decode_bilibili_slice_v2_bounded(&inflated, depth + 1, remaining_budget, res);
+            }
+        } else if ver == 3 {
+            if depth >= MAX_BILI_RECURSION {
+                continue;
+            }
+            let decoder = brotli::Decompressor::new(body, 4096);
+            if let Some(decompressed) =
+                read_bounded_with_budget(decoder, body.len().saturating_mul(3), remaining_budget)
+            {
+                decode_bilibili_slice_v2_bounded(&decompressed, depth + 1, remaining_budget, res);
+            }
+        } else {
+            if !contains_subslice(body, BILI_DANMU_SIG) && !contains_subslice(body, BILI_SC_SIG) {
+                continue;
+            }
+            let Ok(v) = serde_json::from_slice::<Value>(body) else {
+                continue;
+            };
+            let cmd = v.get("cmd").and_then(Value::as_str).unwrap_or("");
+            if cmd == "DANMU_MSG" || cmd.starts_with("DANMU_MSG:") {
+                if res.messages.len() >= MAX_MESSAGES_PER_PACKET {
+                    continue;
+                }
+                if let Some(info) = v.get("info").and_then(Value::as_array) {
+                    let raw_text = info.get(1).and_then(Value::as_str).unwrap_or("");
+                    let clean = normalize_text(raw_text);
+                    if clean.is_empty() {
+                        continue;
+                    }
+                    let nick = info
+                        .get(2)
+                        .and_then(Value::as_array)
+                        .and_then(|u| u.get(1))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let dec_color = info
+                        .first()
+                        .and_then(Value::as_array)
+                        .and_then(|m| m.get(3))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let color = if dec_color > 0 && dec_color != 16_777_215 {
+                        Some(format!("#{:06x}", dec_color & 0x00ff_ffff))
+                    } else {
+                        None
+                    };
+                    res.messages.push(NativeDanmakuItem {
+                        user: nick,
+                        text: clean,
+                        color,
+                    });
+                }
+            } else if cmd == "SUPER_CHAT_MESSAGE" || cmd == "SUPER_CHAT_MESSAGE_JPN" {
+                if res.super_chats.len() >= MAX_SUPER_CHATS_PER_PACKET {
+                    continue;
+                }
+                if let Some(data) = v.get("data").and_then(Value::as_object) {
+                    let raw_msg = data.get("message").and_then(Value::as_str).unwrap_or("");
+                    let clean = normalize_sc_text(raw_msg);
+                    if clean.is_empty() {
+                        continue;
+                    }
+                    let nick = data
+                        .get("user_info")
+                        .and_then(Value::as_object)
+                        .and_then(|u| u.get("uname"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let id = data
+                        .get("id")
+                        .and_then(json_to_string_id)
+                        .map(|s| format!("bili:{}", s));
+                    let price = data.get("price").and_then(json_to_f64_pos);
+                    let start_ms = data
+                        .get("start_time")
+                        .and_then(json_to_f64_pos)
+                        .map(|t| if t < 10_000_000_000.0 { t * 1000.0 } else { t });
+                    let end_ms = data
+                        .get("end_time")
+                        .and_then(json_to_f64_pos)
+                        .map(|t| if t < 10_000_000_000.0 { t * 1000.0 } else { t });
+                    let duration_sec = data
+                        .get("time")
+                        .and_then(Value::as_u64)
+                        .and_then(|n| u32::try_from(n).ok())
+                        .filter(|n| *n > 0);
+                    let header_color = data
+                        .get("background_bottom_color")
+                        .or_else(|| data.get("background_price_color"))
+                        .and_then(Value::as_str)
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty());
+                    res.super_chats.push(NativeSuperChatItem {
+                        id,
+                        user: nick,
+                        text: clean,
+                        price,
+                        duration_sec,
+                        remain_sec: None,
+                        ts: start_ms,
+                        expires_at: end_ms,
+                        header_color,
+                        is_jpn: Some(cmd == "SUPER_CHAT_MESSAGE_JPN"),
+                    });
+                }
+            } else if cmd == "SUPER_CHAT_MESSAGE_DELETE" {
+                if let Some(ids) = v
+                    .get("data")
+                    .and_then(Value::as_object)
+                    .and_then(|d| d.get("ids"))
+                    .and_then(Value::as_array)
+                {
+                    for raw_id in ids {
+                        if let Some(id_str) = json_to_string_id(raw_id) {
+                            res.deleted_super_chat_ids.push(format!("bili:{}", id_str));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn decode_bilibili_slice_v2(buf: &[u8]) -> NativeFrameDecodeResult {
+    let mut budget = MAX_DECOMPRESSED_BYTES;
+    let mut res = NativeFrameDecodeResult::default();
+    decode_bilibili_slice_v2_bounded(buf, 0, &mut budget, &mut res);
+    res
+}
+
+#[napi]
+pub fn decode_bilibili_packet_v2(buf: Buffer) -> NativeFrameDecodeResult {
+    decode_bilibili_slice_v2(&buf)
+}
+
 // ==================== 3. Huya Tars + Zlib Wire Codec ====================
 
 #[derive(Debug)]
@@ -384,6 +853,7 @@ enum TarsVal<'a> {
     Int(i64),
     Str(&'a str),
     Bytes(&'a [u8]),
+    List(Vec<&'a [u8]>),
 }
 
 pub fn tars_write_head(out: &mut Vec<u8>, tars_type: u8, tag: u8) {
@@ -730,6 +1200,97 @@ fn tars_read_fields(buf: &[u8]) -> HashMap<u8, TarsVal<'_>> {
                     break;
                 }
             }
+            9 => {
+                let Some((lt, _)) = tars_read_head(buf, &mut pos) else {
+                    break;
+                };
+                let Some(len) = tars_read_int(buf, &mut pos, lt) else {
+                    break;
+                };
+                let Ok(count) = usize::try_from(len) else {
+                    break;
+                };
+                if count > 2048 {
+                    break;
+                }
+                let mut items: Vec<&[u8]> = Vec::with_capacity(count.min(64));
+                let mut ok = true;
+                for _ in 0..count {
+                    let Some((et, _)) = tars_read_head(buf, &mut pos) else {
+                        ok = false;
+                        break;
+                    };
+                    if et == 10 {
+                        let sub_start = pos;
+                        let mut depth = 1usize;
+                        let mut last_struct_end = pos;
+                        while pos < buf.len() && depth > 0 {
+                            let before_head = pos;
+                            let Some((ht, _)) = tars_read_head(buf, &mut pos) else {
+                                ok = false;
+                                break;
+                            };
+                            if ht == 10 {
+                                depth += 1;
+                                if depth > MAX_TARS_DEPTH {
+                                    ok = false;
+                                    break;
+                                }
+                            } else if ht == 11 {
+                                depth -= 1;
+                                if depth == 0 {
+                                    last_struct_end = before_head;
+                                }
+                            } else if !tars_skip_field(buf, &mut pos, ht, depth) {
+                                ok = false;
+                                break;
+                            }
+                        }
+                        if ok && depth == 0 && last_struct_end >= sub_start && last_struct_end <= buf.len() {
+                            if let Some(slice) = buf.get(sub_start..last_struct_end) {
+                                items.push(slice);
+                            }
+                        } else {
+                            ok = false;
+                            break;
+                        }
+                    } else if et == 13 {
+                        if tars_read_head(buf, &mut pos).is_none() {
+                            ok = false;
+                            break;
+                        }
+                        let Some((blt, _)) = tars_read_head(buf, &mut pos) else {
+                            ok = false;
+                            break;
+                        };
+                        let Some(blen) = tars_read_int(buf, &mut pos, blt) else {
+                            ok = false;
+                            break;
+                        };
+                        let Ok(bul) = usize::try_from(blen) else {
+                            ok = false;
+                            break;
+                        };
+                        let Some(bend) = pos.checked_add(bul) else {
+                            ok = false;
+                            break;
+                        };
+                        let Some(bslice) = buf.get(pos..bend) else {
+                            ok = false;
+                            break;
+                        };
+                        items.push(bslice);
+                        pos = bend;
+                    } else if !tars_skip_field(buf, &mut pos, et, 1) {
+                        ok = false;
+                        break;
+                    }
+                }
+                if !ok {
+                    break;
+                }
+                map.insert(tag, TarsVal::List(items));
+            }
             _ => {
                 if !tars_skip_field(buf, &mut pos, t, 0) {
                     break;
@@ -860,6 +1421,188 @@ pub fn decode_huya_frame(buf: Buffer) -> Vec<NativeDanmakuItem> {
     let mut out = Vec::new();
     decode_huya_slice(&buf, &mut out);
     out
+}
+
+fn decode_huya_uri_v2(
+    uri: i64,
+    raw_payload: &[u8],
+    proto_type: i64,
+    budget: &mut usize,
+    res: &mut NativeFrameDecodeResult,
+) {
+    if uri != 1400 && uri != 2_001_314 {
+        return;
+    }
+
+    let inflated_holder: Option<Vec<u8>> = if proto_type == 1 {
+        let dec = ZlibDecoder::new(raw_payload);
+        let Some(inflated) =
+            read_bounded_with_budget(dec, raw_payload.len().saturating_mul(3), budget)
+        else {
+            return;
+        };
+        Some(inflated)
+    } else {
+        None
+    };
+    let payload_slice: &[u8] = inflated_holder.as_deref().unwrap_or(raw_payload);
+
+    if uri == 1400 {
+        if res.messages.len() >= MAX_MESSAGES_PER_PACKET {
+            return;
+        }
+        let notice = tars_read_fields(payload_slice);
+        let Some(TarsVal::Str(raw_content)) = notice.get(&3) else {
+            return;
+        };
+        let clean = normalize_text(raw_content);
+        if clean.is_empty() {
+            return;
+        }
+        let nick = match notice.get(&0) {
+            Some(TarsVal::Bytes(user_buf)) => match tars_read_fields(user_buf).get(&2) {
+                Some(TarsVal::Str(s)) => (*s).trim().to_string(),
+                _ => String::new(),
+            },
+            _ => String::new(),
+        };
+        if nick == "系统消息" {
+            return;
+        }
+        let color = match notice.get(&6) {
+            Some(TarsVal::Bytes(fmt_buf)) => match tars_read_fields(fmt_buf).get(&0) {
+                Some(TarsVal::Int(c)) if *c > 0 && *c != 16_777_215 => {
+                    Some(format!("#{:06x}", (*c as u64) & 0x00ff_ffff))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        if clean.contains("来自") && clean.contains("上头条") {
+            res.huya_board_refresh_hint = Some(true);
+        }
+        res.messages.push(NativeDanmakuItem {
+            user: nick,
+            text: clean,
+            color,
+        });
+        return;
+    }
+
+    if uri == 2_001_314 {
+        let panel = tars_read_fields(payload_slice);
+        let Some(TarsVal::List(entries)) = panel.get(&1) else {
+            // Notification-only 2001314 push without inline GameEventMessageBoardPanel list
+            res.huya_board_refresh_hint = Some(true);
+            return;
+        };
+        for item_slice in entries {
+            if res.super_chats.len() >= MAX_SUPER_CHATS_PER_PACKET {
+                break;
+            }
+            let info = tars_read_fields(item_slice);
+            let Some(TarsVal::Str(raw_content)) = info.get(&1) else {
+                continue;
+            };
+            let clean = normalize_sc_text(raw_content);
+            if clean.is_empty() {
+                continue;
+            }
+            let user = match info.get(&0) {
+                Some(TarsVal::Bytes(user_buf)) => {
+                    let uf = tars_read_fields(user_buf);
+                    match uf.get(&1).or_else(|| uf.get(&2)) {
+                        Some(TarsVal::Str(s)) => (*s).trim().to_string(),
+                        _ => String::new(),
+                    }
+                }
+                _ => String::new(),
+            };
+            let cost_yuan = match info.get(&2) {
+                Some(TarsVal::Int(v)) if *v > 0 => Some(*v as f64),
+                _ => None,
+            };
+            let cost_pay = match info.get(&12) {
+                Some(TarsVal::Int(v)) if *v > 0 => Some((*v as f64) / 100.0),
+                _ => None,
+            };
+            let price = cost_yuan.or(cost_pay);
+            let total_sec = match info.get(&4) {
+                Some(TarsVal::Int(v)) if *v > 0 => u32::try_from(*v).ok(),
+                _ => None,
+            };
+            let count_down = match info.get(&5) {
+                Some(TarsVal::Int(v)) if *v > 0 => u32::try_from(*v).ok(),
+                _ => None,
+            };
+            let id = match info.get(&9) {
+                Some(TarsVal::Int(v)) if *v > 0 => Some(format!("huya:{}", v)),
+                _ => None,
+            };
+            res.super_chats.push(NativeSuperChatItem {
+                id,
+                user,
+                text: clean,
+                price,
+                duration_sec: total_sec.or(count_down),
+                remain_sec: count_down.or(total_sec),
+                ts: None,
+                expires_at: None,
+                header_color: None,
+                is_jpn: None,
+            });
+        }
+    }
+}
+
+pub fn decode_huya_slice_v2(buf: &[u8]) -> NativeFrameDecodeResult {
+    let mut res = NativeFrameDecodeResult::default();
+    let mut budget = MAX_DECOMPRESSED_BYTES;
+    let cf = tars_read_fields(buf);
+    let Some(TarsVal::Int(cmd_type)) = cf.get(&0) else {
+        return res;
+    };
+    let Some(TarsVal::Bytes(v_data)) = cf.get(&1) else {
+        return res;
+    };
+    if *cmd_type == 7 {
+        // HYPushMessage: tag 0=pushType, tag 1=uri, tag 2=msg, tag 3/4=protocolType
+        let pf = tars_read_fields(v_data);
+        let uri = match pf.get(&1) {
+            Some(TarsVal::Int(v)) => *v,
+            _ => 0,
+        };
+        let Some(TarsVal::Bytes(raw_payload)) = pf.get(&2) else {
+            return res;
+        };
+        let proto_type = match pf.get(&4).or_else(|| pf.get(&3)) {
+            Some(TarsVal::Int(v)) => *v,
+            _ => 0,
+        };
+        decode_huya_uri_v2(uri, raw_payload, proto_type, &mut budget, &mut res);
+    } else if *cmd_type == 22 {
+        // HYPushMessageV2: tag 0=groupId, tag 1=List<HYMessageItem(tag 0=uri, tag 1=msg, tag 2=msgId)>
+        let outer = tars_read_fields(v_data);
+        if let Some(TarsVal::List(items)) = outer.get(&1) {
+            for item_slice in items {
+                let item = tars_read_fields(item_slice);
+                let uri = match item.get(&0) {
+                    Some(TarsVal::Int(v)) => *v,
+                    _ => 0,
+                };
+                let Some(TarsVal::Bytes(raw_payload)) = item.get(&1) else {
+                    continue;
+                };
+                decode_huya_uri_v2(uri, raw_payload, 0, &mut budget, &mut res);
+            }
+        }
+    }
+    res
+}
+
+#[napi]
+pub fn decode_huya_frame_v2(buf: Buffer) -> NativeFrameDecodeResult {
+    decode_huya_slice_v2(&buf)
 }
 
 // ==================== 4. Douyin Protobuf + Gzip Wire Codec ====================
@@ -1274,5 +2017,77 @@ mod tests {
         let mut huya_out = Vec::new();
         decode_huya_slice(&bad_huya_outer, &mut huya_out);
         assert!(huya_out.is_empty());
+    }
+
+    #[test]
+    fn test_superchat_v2_decoders() {
+        // 1. Douyu nested comm_chatmsg + voice_trlt
+        let nested_chat = "nn@A=斗鱼老哥@Stxt@A=恭喜夺冠@AS666@Scid@A=9001@S";
+        let comm_pkt = encode_douyu_stt_bytes(&format!(
+            "type@=comm_chatmsg/now@=1700000000000/cet@=120/cprice@=3000/chatmsg@={}/",
+            nested_chat
+        ));
+        let res_dy = decode_douyu_slice_v2(&comm_pkt);
+        assert_eq!(res_dy.super_chats.len(), 1);
+        assert_eq!(res_dy.super_chats[0].user, "斗鱼老哥");
+        assert_eq!(res_dy.super_chats[0].text, "恭喜夺冠/666");
+        assert_eq!(res_dy.super_chats[0].price, Some(30.0));
+        assert_eq!(res_dy.super_chats[0].id.as_deref(), Some("douyu:9001"));
+
+        // 2. Bilibili SUPER_CHAT_MESSAGE + DELETE
+        let sc_json = r##"{"cmd":"SUPER_CHAT_MESSAGE","data":{"id":778899,"message":"加油","price":50,"time":120,"start_time":1700000000,"end_time":1700000120,"background_bottom_color":"#2A60B2","user_info":{"uname":"阿B"}}}"##.as_bytes();
+        let del_json = r##"{"cmd":"SUPER_CHAT_MESSAGE_DELETE","data":{"ids":[778899]}}"##.as_bytes();
+        let mut bili_buf = encode_bilibili_bytes(5, sc_json);
+        bili_buf.extend_from_slice(&encode_bilibili_bytes(5, del_json));
+        let res_bili = decode_bilibili_slice_v2(&bili_buf);
+        assert_eq!(res_bili.super_chats.len(), 1);
+        assert_eq!(res_bili.super_chats[0].id.as_deref(), Some("bili:778899"));
+        assert_eq!(res_bili.super_chats[0].price, Some(50.0));
+        assert_eq!(res_bili.deleted_super_chat_ids, vec!["bili:778899"]);
+
+        // 3. Huya cmd=22 (HYPushMessageV2: tag 0=groupId, tag 1=List<HYMessageItem(tag 0=uri, tag 1=msg)>)
+        let mut mu = Vec::new();
+        tars_write_str(&mut mu, 1, "虎牙大哥");
+        tars_write_head(&mut mu, 11, 0);
+
+        let mut board_info = Vec::new();
+        tars_write_head(&mut board_info, 10, 0);
+        board_info.extend_from_slice(&mu);
+        tars_write_str(&mut board_info, 1, "虎牙醒目留言测试");
+        tars_write_int(&mut board_info, 2, 100);
+        tars_write_int(&mut board_info, 4, 180);
+        tars_write_int(&mut board_info, 5, 150);
+        tars_write_int(&mut board_info, 9, 9876543210123);
+        tars_write_head(&mut board_info, 11, 0);
+
+        let mut panel = Vec::new();
+        tars_write_head(&mut panel, 9, 1);
+        tars_write_int(&mut panel, 0, 1);
+        tars_write_head(&mut panel, 10, 0);
+        panel.extend_from_slice(&board_info);
+
+        let mut msg_item = Vec::new();
+        tars_write_int(&mut msg_item, 0, 2_001_314);
+        tars_write_bytes(&mut msg_item, 1, &panel);
+        tars_write_int(&mut msg_item, 2, 1);
+        tars_write_head(&mut msg_item, 11, 0);
+
+        let mut push_v2 = Vec::new();
+        tars_write_str(&mut push_v2, 0, "live:12345");
+        tars_write_head(&mut push_v2, 9, 1);
+        tars_write_int(&mut push_v2, 0, 1);
+        tars_write_head(&mut push_v2, 10, 0);
+        push_v2.extend_from_slice(&msg_item);
+
+        let mut outer = Vec::new();
+        tars_write_int(&mut outer, 0, 22);
+        tars_write_bytes(&mut outer, 1, &push_v2);
+
+        let res_hy = decode_huya_slice_v2(&outer);
+        assert_eq!(res_hy.super_chats.len(), 1);
+        assert_eq!(res_hy.super_chats[0].user, "虎牙大哥");
+        assert_eq!(res_hy.super_chats[0].text, "虎牙醒目留言测试");
+        assert_eq!(res_hy.super_chats[0].price, Some(100.0));
+        assert_eq!(res_hy.super_chats[0].id.as_deref(), Some("huya:9876543210123"));
     }
 }

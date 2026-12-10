@@ -85,6 +85,7 @@ const FALLBACK_SETTINGS: AppSettings = {
   danmakuSpeed: 1,
   danmakuMode: 'scroll',
   danmakuBlockKeywords: [],
+  danmakuShowSuperChat: true,
   theme: 'light',
   customGroups: [],
   hiddenDefaultGroups: [],
@@ -1463,6 +1464,10 @@ export function App() {
     setSettings((prev) => ({ ...prev, danmakuBlockKeywords: keywords }));
   }, []);
 
+  const handleChangeDanmakuShowSuperChat = useCallback((show: boolean) => {
+    setSettings((prev) => ({ ...prev, danmakuShowSuperChat: show }));
+  }, []);
+
   const handleCycleTheme = useCallback(() => {
     setSettings((prev) => {
       const cur: ThemeMode = prev.theme ?? 'light';
@@ -1778,6 +1783,7 @@ export function App() {
         onChangeDanmakuSpeed={handleChangeDanmakuSpeed}
         onChangeDanmakuMode={handleChangeDanmakuMode}
         onChangeDanmakuBlockKeywords={handleChangeDanmakuBlockKeywords}
+        onChangeDanmakuShowSuperChat={handleChangeDanmakuShowSuperChat}
         onCycleTheme={handleCycleTheme}
         onBossHide={() => void window.livehub.toggleBossHide()}
         watchStatsOpen={watchStatsModalOpen}
@@ -1884,6 +1890,7 @@ export function App() {
           onChangeDanmakuSpeed={handleChangeDanmakuSpeed}
           onChangeDanmakuMode={handleChangeDanmakuMode}
           onChangeDanmakuBlockKeywords={handleChangeDanmakuBlockKeywords}
+          onChangeDanmakuShowSuperChat={handleChangeDanmakuShowSuperChat}
           castTargetSlotIndex={castStatus?.listening ? castStatus.targetSlotIndex : null}
           castSuspendedSlotIndex={
             castStatus?.localSuspendActive ? castStatus.targetSlotIndex : null

@@ -54,6 +54,7 @@ interface TopBarProps {
   onChangeDanmakuSpeed: (speed: number) => void;
   onChangeDanmakuMode: (mode: DanmakuMode) => void;
   onChangeDanmakuBlockKeywords: (keywords: string[]) => void;
+  onChangeDanmakuShowSuperChat: (show: boolean) => void;
   onCycleTheme: () => void;
   onBossHide: () => void;
   watchStatsOpen?: boolean;
@@ -154,6 +155,7 @@ export function TopBar({
   onChangeDanmakuSpeed,
   onChangeDanmakuMode,
   onChangeDanmakuBlockKeywords,
+  onChangeDanmakuShowSuperChat,
   onCycleTheme,
   onBossHide,
   watchStatsOpen = false,
@@ -179,6 +181,7 @@ export function TopBar({
   const danmakuSpeed = settings.danmakuSpeed ?? 1;
   const danmakuMode: DanmakuMode = settings.danmakuMode ?? 'scroll';
   const danmakuBlockKeywords = settings.danmakuBlockKeywords ?? [];
+  const danmakuShowSuperChat = settings.danmakuShowSuperChat !== false;
   const theme: ThemeMode = settings.theme ?? 'light';
   const bossKeyShortcut = formatBossKeyShortcut(settings.bossKeyShortcut, window.livehub?.platform);
 
@@ -273,12 +276,14 @@ export function TopBar({
               speed={danmakuSpeed}
               mode={danmakuMode}
               blockKeywords={danmakuBlockKeywords}
+              showSuperChat={danmakuShowSuperChat}
               onChangeArea={onChangeDanmakuArea}
               onChangeOpacity={onChangeDanmakuOpacity}
               onChangeFontSize={onChangeDanmakuFontSize}
               onChangeSpeed={onChangeDanmakuSpeed}
               onChangeMode={onChangeDanmakuMode}
               onChangeBlockKeywords={onChangeDanmakuBlockKeywords}
+              onChangeShowSuperChat={onChangeDanmakuShowSuperChat}
             />
           )}
         </div>

@@ -45,6 +45,7 @@ pub fn get_core_info() -> CoreEngineInfo {
             "douyin-protobuf-gzip".to_string(),
             "huya-tars-zlib".to_string(),
             "douyu-stt".to_string(),
+            "superchat-v1".to_string(),
             "wbi-anticode-sign".to_string(),
         ],
     }

@@ -913,7 +913,7 @@ export function WatchStatsModal({
                     <span
                       className={`channel-avatar ws-avatar ${
                         item.liveState === 'live' ? 'is-live' : ''
-                      }`}
+                      } ${meta.shortName.length >= 3 ? 'is-compact' : ''}`}
                       style={{ color: meta.color, background: meta.bgTint }}
                     >
                       {meta.shortName}
