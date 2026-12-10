@@ -23,6 +23,30 @@ function getHostCdylibName(platform) {
   return 'liblivehub_core.so';
 }
 
+/**
+ * Every cdylib we may have cross-compiled, regardless of the host platform.
+ *
+ * `--sync-only` must pick these up too: building the Windows package on macOS
+ * leaves a fresh x86_64-pc-windows-msvc output that a host-only filter
+ * silently skips, shipping a stale .node with the new build.
+ */
+function getCrossAddonCandidates() {
+  return [
+    {
+      built: path.join(crateDir, 'target', 'x86_64-pc-windows-msvc', 'release', 'livehub_core.dll'),
+      nodeName: 'livehub-core.win32-x64-msvc.node',
+    },
+    {
+      built: path.join(crateDir, 'target', 'x86_64-pc-windows-gnu', 'release', 'livehub_core.dll'),
+      nodeName: 'livehub-core.win32-x64-gnu.node',
+    },
+    {
+      built: path.join(crateDir, 'target', 'aarch64-pc-windows-msvc', 'release', 'livehub_core.dll'),
+      nodeName: 'livehub-core.win32-arm64-msvc.node',
+    },
+  ];
+}
+
 function getAddonCandidates() {
   const platform = process.platform;
   const arch = process.arch;
@@ -83,7 +107,13 @@ function copyBuiltAddons() {
   mkdirSync(nativeOutDir, { recursive: true });
   mkdirSync(distNativeDir, { recursive: true });
 
-  const candidates = getAddonCandidates();
+  // Host build first, then any cross-compiled outputs that happen to exist.
+  const hostCandidates = getAddonCandidates();
+  const seen = new Set(hostCandidates.map((c) => c.nodeName));
+  const candidates = [
+    ...hostCandidates,
+    ...getCrossAddonCandidates().filter((c) => !seen.has(c.nodeName)),
+  ];
   for (const c of candidates) {
     if (existsSync(c.built)) {
       syncAddonFile(c.built, path.join(nativeOutDir, c.nodeName));
