@@ -698,6 +698,25 @@ export function App() {
     [settings.panes]
   );
 
+  // Crash recovery runs in the main process at startup; announce it once the
+  // renderer mounts so the user knows a take was salvaged.
+  useEffect(() => {
+    let cancelled = false;
+    void window.livehub
+      .recoverPendingRecordings()
+      .then((recovered) => {
+        if (cancelled || recovered.length === 0) return;
+        setRecordingStorageNotice(
+          `已恢复 ${recovered.length} 个未完成的录制：\n` +
+            recovered.map((r) => r.filePath).join('\n')
+        );
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const handleOpenRecordingDir = useCallback(async () => {
     const [opened, usage] = await Promise.all([
       window.livehub.openRecordingDir(),

@@ -338,6 +338,8 @@ interface LivePaneProps {
   onChangeDanmakuMode: (mode: DanmakuMode) => void;
   onChangeDanmakuBlockKeywords: (keywords: string[]) => void;
   onChangeDanmakuShowSuperChat: (show: boolean) => void;
+  /** 'follow' (default) records the pane's current quality; otherwise a pinned id. */
+  recordQualityMode?: string;
   onUpdatePanePrefs: (
     slotIndex: number,
     patch: Partial<
@@ -430,6 +432,7 @@ export const LivePane = memo(function LivePane({
   onChangeDanmakuMode,
   onChangeDanmakuBlockKeywords,
   onChangeDanmakuShowSuperChat,
+  recordQualityMode,
   onUpdatePanePrefs,
   onToggleMaximize,
   onToggleFullscreen,
@@ -1998,11 +2001,18 @@ export const LivePane = memo(function LivePane({
         const secs = Math.max(0, Math.round(result.durationMs / 1000));
         const mm = Math.floor(secs / 60);
         const ss = secs % 60;
+        const stamp = `${mm}:${String(ss).padStart(2, '0')}`;
+        // Surface the two things the user cannot infer from the path alone:
+        // an interrupted take, and a codec Windows players handle poorly.
+        const notes: string[] = [];
+        if (result.interrupted) notes.push('录制中断（源已断开）');
+        if (result.codec === 'hevc') notes.push('HEVC 编码，建议用 PotPlayer / VLC 播放');
+        const suffix = notes.length ? ` · ${notes.join(' · ')}` : '';
         showTempHint(
           reason
-            ? `${reason}，已保存 ${mm}:${String(ss).padStart(2, '0')} 到 ${result.filePath}`
-            : `录制已保存（${mm}:${String(ss).padStart(2, '0')}）：${result.filePath}`,
-          6000
+            ? `${reason}，已保存 ${stamp} 到 ${result.filePath}${suffix}`
+            : `录制已保存（${stamp}）：${result.filePath}${suffix}`,
+          7000
         );
       } else {
         showTempHint(reason ? `${reason}，录制已结束` : '录制已结束', 5000);
@@ -2027,6 +2037,14 @@ export const LivePane = memo(function LivePane({
     if (!directStream.flvUrl) {
       showTempHint('当前源为 HLS，暂不支持录制');
       return;
+    }
+
+    // A pinned quality means the recording must switch the pane to that tier
+    // first; 'follow' (or unset) keeps whatever is playing.
+    const pinnedQuality =
+      recordQualityMode && recordQualityMode !== 'follow' ? recordQualityMode : undefined;
+    if (pinnedQuality && pinnedQuality !== directQualityId) {
+      onUpdatePanePrefs(pane.slotIndex, { preferredQualityId: pinnedQuality });
     }
 
     const res = await window.livehub.startPaneRecording({

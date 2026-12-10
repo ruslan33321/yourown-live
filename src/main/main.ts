@@ -46,6 +46,7 @@ import type {
   LiveRoomStatus,
   LiveStatusCheckItem,
   PaneSlot,
+  PendingRecording,
   PersistedState,
   PlatformId,
   ResolvedLiveInput,
@@ -118,6 +119,9 @@ const LIVEHUB_PARTITION = LIVEHUB_PARTITION_SHARED;
 
 /** Recording directory from persisted settings; refreshed when settings load. */
 let cachedRecordDir: string | undefined;
+
+/** Recordings recovered at startup, surfaced to the renderer once. */
+let pendingRecordingRecovery: PendingRecording[] = [];
 const isMac = process.platform === 'darwin';
 const DEFAULT_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36 Edg/136.0.0.0';
@@ -1802,6 +1806,16 @@ app.whenReady().then(async () => {
 
   const initialState = await loadPersistedState();
   await mainWatchStatsTracker.hydrate();
+
+  // Promote any recording left behind by a crash. The renderer shows the notice
+  // once it mounts; without this call the .part files would linger forever.
+  cachedRecordDir = initialState.settings.recordDir;
+  setRecordDir(cachedRecordDir);
+  try {
+    pendingRecordingRecovery = recoverPendingRecordings();
+  } catch {
+    pendingRecordingRecovery = [];
+  }
   if (isQuitting) return;
   currentBossShortcut = resolveBossKeyShortcut(initialState.settings.bossKeyShortcut);
   registerBossShortcut(currentBossShortcut);
@@ -2532,8 +2546,10 @@ async function resolveShortLiveInput(
   });
 
   ipcMain.handle('livehub:recorder-recover', () => {
-    setRecordDir(cachedRecordDir);
-    return recoverPendingRecordings();
+    // Report what was recovered at startup, then clear so the notice shows once.
+    const recovered = pendingRecordingRecovery;
+    pendingRecordingRecovery = [];
+    return recovered;
   });
 
   ipcMain.handle('livehub:copy-screenshot', async (_event, dataUrl: string) => {

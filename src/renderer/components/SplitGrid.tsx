@@ -341,6 +341,7 @@ export function SplitGrid({
               onChangeDanmakuMode={onChangeDanmakuMode}
               onChangeDanmakuBlockKeywords={onChangeDanmakuBlockKeywords}
               onChangeDanmakuShowSuperChat={onChangeDanmakuShowSuperChat}
+              recordQualityMode={settings.recordQualityMode}
               onUpdatePanePrefs={onUpdatePanePrefs}
               onToggleMaximize={onToggleMaximize}
               onToggleFullscreen={onToggleFullscreen}

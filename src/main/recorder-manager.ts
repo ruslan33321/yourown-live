@@ -31,6 +31,10 @@ interface PaneRecording {
   lastError?: string;
 }
 
+/** Desktop UA for CDN requests; matches the platform the app impersonates. */
+const RECORDING_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36';
+
 const recordings = new Map<string /* paneUid */, PaneRecording>();
 
 let configuredRecordDir: string | undefined;
@@ -114,7 +118,9 @@ export async function startPaneRecording(input: StartRecordingInput): Promise<St
       url: input.url,
       fallbackUrl: input.fallbackUrl || undefined,
       referer: input.referer ?? '',
-      userAgent: '',
+      // The CDN sees this request, not the browser: carry a real desktop UA so
+      // the stream is not treated as a bot client.
+      userAgent: RECORDING_USER_AGENT,
       cookie: cookie || undefined,
       outputDir: dir,
       fileName,

@@ -281,6 +281,24 @@ fn split_length_prefixed(data: &[u8]) -> Vec<&[u8]> {
 
 /// Records a whole FLV byte buffer into fMP4. Used by tests and by the offline
 /// muxing path; the live path feeds a growing buffer and calls the same reader.
+impl RecordingEngine {
+    /// Called when a new connection starts: the source's timestamps restart, so
+    /// the already-recorded duration becomes the offset for this connection.
+    pub fn begin_connection(&mut self) {
+        self.base_offset_ms = self.base_offset_ms.saturating_add(self.conn_last_ms);
+        self.conn_origin_ms = None;
+        self.conn_last_ms = 0;
+    }
+
+    /// Millisecond position of `ts` on the recording's single timeline.
+    fn connection_delta(&mut self, ts: i64) -> i64 {
+        let origin = *self.conn_origin_ms.get_or_insert(ts);
+        let within = (ts - origin).max(0);
+        self.conn_last_ms = self.conn_last_ms.max(within);
+        self.base_offset_ms + within
+    }
+}
+
 pub struct RecordingEngine {
     writer: Option<Mp4Writer>,
     out_part: PathBuf,
@@ -291,6 +309,13 @@ pub struct RecordingEngine {
     first_audio_ts: Option<i64>,
     first_video_ts: Option<i64>,
     last_ts: i64,
+    /// Duration already written before the current connection. A reconnect
+    /// restarts the source timestamps at zero, so each connection's timestamps
+    /// are offset by this much to keep one continuous timeline.
+    base_offset_ms: i64,
+    /// Baseline of the current connection, reset on every reconnect.
+    conn_origin_ms: Option<i64>,
+    conn_last_ms: i64,
     codec: String,
     audio_params: Option<AudioParams>,
     video_config_seen: bool,
@@ -306,6 +331,9 @@ impl RecordingEngine {
             first_audio_ts: None,
             first_video_ts: None,
             last_ts: 0,
+            base_offset_ms: 0,
+            conn_origin_ms: None,
+            conn_last_ms: 0,
             codec: "avc".to_string(),
             audio_params: None,
             video_config_seen: false,
@@ -355,17 +383,11 @@ impl RecordingEngine {
                 if self.first_audio_ts.is_none() {
                     self.first_audio_ts = Some(tag.timestamp_ms);
                 }
+                let audio_delta = self.connection_delta(tag.timestamp_ms);
                 if let Some(w) = self.writer.as_mut() {
-                    let origin = self
-                        .first_ts
-                        .or(self.first_video_ts)
-                        .unwrap_or(tag.timestamp_ms);
-                    let delta = tag.timestamp_ms - origin;
-                    if delta >= 0 {
-                        let mut a = audio.clone();
-                        a.dts_ms = delta;
-                        w.write_audio(&a)?;
-                    }
+                    let mut a = audio.clone();
+                    a.dts_ms = audio_delta;
+                    w.write_audio(&a)?;
                 }
                 continue;
             }
@@ -418,10 +440,13 @@ impl RecordingEngine {
                 if self.first_ts.is_none() {
                     self.first_ts = Some(tag.timestamp_ms);
                 }
+                if self.conn_origin_ms.is_none() {
+                    self.conn_origin_ms = Some(tag.timestamp_ms);
+                }
                 // Live streams start at a non-zero absolute timestamp (Douyu can
                 // begin at ~68 minutes). MP4 media time must start at zero, or
                 // players report a duration equal to that offset.
-                v.dts_ms = (tag.timestamp_ms - self.first_ts.unwrap_or(tag.timestamp_ms)).max(0);
+                v.dts_ms = self.connection_delta(tag.timestamp_ms);
                 self.last_ts = tag.timestamp_ms;
                 if let Some(w) = self.writer.as_mut() {
                     w.write_sample(&v)?;
@@ -463,10 +488,9 @@ impl RecordingEngine {
             "[rec] av-origin: audio={:?} video={:?} origin={:?}",
             self.first_audio_ts, self.first_video_ts, self.first_ts
         );
-        let duration = match self.first_ts {
-            Some(first) => self.last_ts.saturating_sub(first),
-            None => 0,
-        };
+        // Duration is the span of the single continuous timeline, which spans
+        // every connection (a reconnect contributes its own segment).
+        let duration = self.base_offset_ms.saturating_add(self.conn_last_ms);
 
         Ok(RecordingResult {
             file_path: self.out_final.to_string_lossy().to_string(),
@@ -553,7 +577,22 @@ pub async fn stream_into(
             return Ok(true);
         }
 
-        let url = opts.url.as_str();
+        // Alternate CDN addresses are used when the primary one cannot be
+        // reached at all; this is what keeps a recording alive across a CDN
+        // switch instead of dying on the first failed connect.
+        let url = if attempts > 0 {
+            if let Some(fallback) = opts.fallback_url.as_deref() {
+                if !fallback.is_empty() {
+                    fallback
+                } else {
+                    opts.url.as_str()
+                }
+            } else {
+                opts.url.as_str()
+            }
+        } else {
+            opts.url.as_str()
+        };
         let res = build_request(opts, url).send().await;
         let mut response = match res {
             Ok(r) if r.status().is_success() => r,
@@ -613,6 +652,8 @@ pub async fn stream_into(
         if attempts >= MAX_RECONNECT_ATTEMPTS {
             return Ok(false);
         }
+        // A reconnect restarts the source timeline; keep the recording continuous.
+        engine.begin_connection();
         attempts += 1;
         tokio::time::sleep(std::time::Duration::from_millis(backoff_ms(attempts - 1))).await;
     }
@@ -998,6 +1039,45 @@ mod tests {
         let bytes = std::fs::read(&result.file_path).unwrap();
         assert!(bytes.windows(4).any(|w| w == b"moov"));
         assert!(bytes.windows(4).any(|w| w == b"moof"));
+    }
+
+    #[test]
+    fn reconnect_continues_the_timeline_instead_of_restarting_at_zero() {
+        // A reconnect restarts the source timestamps at 0. Without rebasing, the
+        // new frames would land on top of the old ones at t=0 and the picture
+        // would appear to freeze on rejoin.
+        let dir = tmp_dir("reconnect");
+        let o = opts("reconnect.mp4", &dir);
+        let mut engine = RecordingEngine::new(&o);
+
+        let first = flv_with_timed_tags(&{
+            let mut t = vec![(9u8, 500i64, avc_config_body())];
+            for i in 0..60 {
+                t.push((9, 1000 + i * 40, video_body()));
+            }
+            t
+        });
+        engine.feed(&parse_flv_tags(&first).unwrap()).unwrap();
+
+        // Second connection: the source starts over at t=0.
+        engine.begin_connection();
+        let second = flv_with_timed_tags(&{
+            let mut t = Vec::new();
+            for i in 0..60 {
+                t.push((9u8, i * 40, video_body()));
+            }
+            t
+        });
+        engine.feed(&parse_flv_tags(&second).unwrap()).unwrap();
+
+        let result = engine.finish().unwrap();
+        // 60 frames * 40ms per connection = ~2.4s each; the file must span both,
+        // not collapse to a single connection's worth.
+        assert!(
+            result.duration_ms > 4000,
+            "expected a continuous timeline across the reconnect, got {}ms",
+            result.duration_ms
+        );
     }
 
     #[test]
