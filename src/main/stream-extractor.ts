@@ -1550,6 +1550,11 @@ async function extractDouyu(
 
   const did = cookieDid || '10000000000000000000000000001501';
   let signQuery = await signDouyuQuery(rid, did, Math.floor(Date.now() / 1000), signerCode);
+  recordDiagnostic(
+    'info',
+    'stream',
+    `[douyu#${rid}] 签名结果：${signQuery ? signQuery.slice(0, 120) : '(空)'} | did=${did} | auth=${hasDouyuAuth ? 'yes' : 'no'}`
+  );
 
   const targetRate = req.qualityId ?? (req.autoHighestQuality !== false ? '0' : '2');
   const targetCdn = req.lineId || '';
@@ -1590,6 +1595,12 @@ async function extractDouyu(
       }
     }
   }
+
+  recordDiagnostic(
+    'info',
+    'stream',
+    `[douyu#${rid}] getH5Play 响应：error=${playRes?.error ?? 'null'} msg=${playRes?.msg ?? ''} hasData=${Boolean(playRes?.data)} rtmp=${playRes?.data?.rtmp_url ?? ''} live=${playRes?.data?.rtmp_live ?? ''}`
+  );
 
   if (!playRes || playRes.error !== 0 || !playRes.data?.rtmp_url || !playRes.data?.rtmp_live) {
     const isOffline = playRes?.error === -5;

@@ -134,20 +134,22 @@ test('main exposes the recordings usage IPC channel', () => {
   assert.ok(src.includes('livehub:recorder-usage'), 'missing usage IPC channel');
 });
 
-test('douyu signer never returns uncloneable values over IPC', () => {
+test('douyu signer runs remote scripts at page top level', () => {
   const src = require('node:fs').readFileSync('src/main/douyu-signer.ts', 'utf8');
-  // Every executeJavaScript call must wrap its payload so the resolved value is
-  // undefined/string; a bare call returns the script's last expression, which
-  // can be a function and fails with "An object could not be cloned.".
-  const calls = src.match(/executeJavaScript\(/g) ?? [];
-  assert.equal(calls.length, 3, 'expected exactly three executeJavaScript call sites');
+  // The remote script declares `function ub98484234` at top level. Wrapping it in
+  // an IIFE (or new Function) keeps the declaration local and the signer then
+  // reports an empty signature forever. Verified by running against a real room.
   assert.ok(
-    /executeJavaScript\(\s*`void \(function\(\)\{\\n\$\{MD5_LIB\}/.test(src),
-    'MD5_LIB injection must drop its return value'
+    !/void \(function\(\)\{\\n\$\{jsCode\}/.test(src),
+    'signing script must NOT be wrapped in an IIFE: its declarations would not reach global scope'
   );
   assert.ok(
-    /void \(function\(\)\{\\n\$\{jsCode\}/.test(src),
-    'room signing script must be wrapped in an IIFE that discards the result'
+    /const installScript = `\$\{bootstrap\}\\n\$\{jsCode\}\\nvoid 0`/.test(src),
+    'signing script must be concatenated at top level and end with void 0'
+  );
+  assert.ok(
+    /\$\{MD5_LIB\}\\nvoid 0/.test(src),
+    'MD5 library must also run at top level and end with void 0'
   );
 });
 
