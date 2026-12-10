@@ -134,6 +134,23 @@ test('main exposes the recordings usage IPC channel', () => {
   assert.ok(src.includes('livehub:recorder-usage'), 'missing usage IPC channel');
 });
 
+test('douyu signer never returns uncloneable values over IPC', () => {
+  const src = require('node:fs').readFileSync('src/main/douyu-signer.ts', 'utf8');
+  // Every executeJavaScript call must wrap its payload so the resolved value is
+  // undefined/string; a bare call returns the script's last expression, which
+  // can be a function and fails with "An object could not be cloned.".
+  const calls = src.match(/executeJavaScript\(/g) ?? [];
+  assert.equal(calls.length, 3, 'expected exactly three executeJavaScript call sites');
+  assert.ok(
+    /executeJavaScript\(\s*`void \(function\(\)\{\\n\$\{MD5_LIB\}/.test(src),
+    'MD5_LIB injection must drop its return value'
+  );
+  assert.ok(
+    /void \(function\(\)\{\\n\$\{jsCode\}/.test(src),
+    'room signing script must be wrapped in an IIFE that discards the result'
+  );
+});
+
 test('shared module must not import node builtins', () => {
   const src = require('node:fs').readFileSync('src/shared/recorder.ts', 'utf8');
   assert.ok(!/from 'node:/.test(src), 'shared/recorder.ts must stay renderer-safe');

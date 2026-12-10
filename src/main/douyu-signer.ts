@@ -257,11 +257,22 @@ export async function signDouyuQuery(
     try {
       if (loadedRid !== rid) {
         loadedRid = '';
-        await withTimeout(win.webContents.executeJavaScript(MD5_LIB, true), INSTALL_TIMEOUT_MS, '签名脚本注入');
-        // 与旧实现一致：脚本装载前先写入 __rid/__did/__tt，兼容按全局变量取值的变体
-        const bootstrap = `window.__rid=${JSON.stringify(rid)};window.__did=${JSON.stringify(did)};window.__tt=${JSON.stringify(tt)};\n`;
+        // MD5_LIB 尾部是 `window.CryptoJS.MD5 = function...`，赋值表达式会返回函数对象，
+        // 同样不可结构化克隆；用 IIFE 丢弃返回值。
         await withTimeout(
-          win.webContents.executeJavaScript(bootstrap + jsCode, true),
+          win.webContents.executeJavaScript(`void (function(){\n${MD5_LIB}\n})();`, true),
+          INSTALL_TIMEOUT_MS,
+          '签名脚本注入'
+        );
+        // 与旧实现一致：脚本装载前先写入 __rid/__did/__tt，兼容按全局变量取值的变体。
+        //
+        // 必须用 IIFE 包住并丢弃返回值：executeJavaScript 会把脚本最后一条表达式的值
+        // 经 IPC 回传，而斗鱼下发的脚本尾部可能产出函数/宿主对象等不可结构化克隆的值，
+        // 触发 "An object could not be cloned." 导致签名整体失败。
+        const bootstrap = `window.__rid=${JSON.stringify(rid)};window.__did=${JSON.stringify(did)};window.__tt=${JSON.stringify(tt)};`;
+        const installScript = `${bootstrap}\nvoid (function(){\n${jsCode}\n})();\n`;
+        await withTimeout(
+          win.webContents.executeJavaScript(installScript, true),
           INSTALL_TIMEOUT_MS,
           '签名脚本装载'
         );
