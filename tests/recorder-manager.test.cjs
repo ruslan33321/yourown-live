@@ -8,6 +8,10 @@ const {
   RECORD_FILE_SUFFIX,
   RECORD_PART_MARKER,
 } = require('../dist-electron/shared/recorder.js');
+const {
+  scopeCookiesToHost,
+  collectCookiesForUrl,
+} = require('../dist-electron/main/recorder-manager.js');
 
 test('sanitize strips path separators and reserved chars', () => {
   assert.equal(sanitizeFileNamePart('a/b\\c:d*e?f'), 'a_b_c_d_e_f');
@@ -166,24 +170,72 @@ test('toPartFileName replaces the mp4 suffix with the marker', () => {
   );
 });
 
-test('cookie collection never widens to a public suffix', () => {
-  const src = require('node:fs').readFileSync('src/main/recorder-manager.ts', 'utf8');
-  // The old implementation derived the cookie domain from the last two labels,
-  // so a host like a.co.uk asked for domain "co.uk" and picked up every
-  // unrelated .co.uk cookie before sending them to the stream server.
-  assert.ok(
-    !/parts\.slice\(-2\)/.test(src),
-    'must not derive a cookie domain by taking the last two labels'
+test('cookies are only sent to hosts their domain covers', () => {
+  const douyuCookie = { name: 'dy', value: 'S1', domain: '.douyu.com' };
+  const wwwCookie = { name: 'www', value: 'S2', domain: 'www.douyu.com' };
+  const passportCookie = { name: 'pp', value: 'S3', domain: 'passport.douyu.com' };
+  const exampleCookie = { name: 'ex', value: 'S4', domain: '.example.com' };
+
+  // The stream CDN shares no domain with the platform, so it gets nothing.
+  assert.equal(
+    scopeCookiesToHost([douyuCookie, wwwCookie, exampleCookie], 'stream.edgesrv.com'),
+    ''
   );
-  assert.ok(
-    /cookies\.get\(\{ url \}\)/.test(src),
-    'cookies should be queried by url so the jar applies its own domain rules'
-  );
-  // And whatever the jar returns must be re-checked against the host.
-  assert.ok(
-    /hostLower\.endsWith/.test(src),
-    'cookies must be filtered to domains that actually cover the host'
-  );
+  assert.equal(scopeCookiesToHost([douyuCookie, wwwCookie], 'edgesrv.com'), '');
+
+  // Unrelated domains never leak, in either direction.
+  assert.equal(scopeCookiesToHost([douyuCookie], 'example.com'), '');
+  assert.equal(scopeCookiesToHost([exampleCookie], 'www.douyu.com'), '');
+
+  // A parent-domain cookie reaches its subdomains.
+  assert.equal(scopeCookiesToHost([douyuCookie], 'www.douyu.com'), 'dy=S1');
+
+  // Sibling subdomains stay isolated from each other.
+  assert.equal(scopeCookiesToHost([passportCookie], 'www.douyu.com'), '');
+  assert.equal(scopeCookiesToHost([wwwCookie], 'passport.douyu.com'), '');
+
+  // Host-only cookies (no domain field) are already scoped by the jar.
+  assert.equal(scopeCookiesToHost([{ name: 'h', value: 'S5' }], 'www.douyu.com'), 'h=S5');
+});
+
+test('the jar is queried by url, never by a derived domain', async () => {
+  // This is where the leak lived: deriving "co.uk" from "a.co.uk" made the jar
+  // hand back every cookie under that public suffix. A filter downstream
+  // cannot undo that, so the query shape itself is the invariant.
+  const seen = [];
+  const jar = {
+    async get(filter) {
+      seen.push(filter);
+      // Simulate a real jar: it only returns cookies covering the requested url.
+      return [{ name: 'a', value: '1', domain: 'a.co.uk' }];
+    },
+  };
+  await collectCookiesForUrl('https://a.co.uk/live/x.flv', jar);
+  assert.equal(seen.length, 1);
+  assert.ok('url' in seen[0], 'the jar must be queried by url');
+  assert.ok(!('domain' in seen[0]), 'the jar must never be queried by a derived domain');
+  assert.equal(seen[0].url, 'https://a.co.uk/live/x.flv');
+});
+
+test('collection drops cookies the jar returns for the wrong host', async () => {
+  // Even if a jar misbehaves, the per-cookie check must hold the line.
+  const jar = {
+    async get() {
+      return [
+        { name: 'good', value: 'G', domain: 'www.douyu.com' },
+        { name: 'sibling', value: 'S', domain: 'passport.douyu.com' },
+        { name: 'foreign', value: 'F', domain: 'evil.example.com' },
+      ];
+    },
+  };
+  assert.equal(await collectCookiesForUrl('https://www.douyu.com/x.flv', jar), 'good=G');
+});
+
+test('an unparseable url yields no cookies at all', async () => {
+  let queried = false;
+  const jar = { async get() { queried = true; return []; } };
+  assert.equal(await collectCookiesForUrl('not a url', jar), '');
+  assert.equal(queried, false, 'must not query the jar for an invalid url');
 });
 
 test('part marker has a single source on the TS side', () => {

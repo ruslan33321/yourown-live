@@ -54,7 +54,52 @@ export function getRecordDir(): string {
  * Electron's `webRequest.onBeforeSendHeaders` hook, so anti-leech headers and
  * login state must be carried explicitly.
  */
-export async function collectCookiesForUrl(url: string): Promise<string> {
+/** The subset of an Electron cookie this module needs to make a decision. */
+export interface ScopableCookie {
+  name: string;
+  value: string;
+  /** Leading dot marks a domain cookie; absent means host-only. */
+  domain?: string;
+}
+
+/**
+ * Formats the cookies that may legitimately be sent to `host`.
+ *
+ * Kept pure so the security rule is testable without a live session: a cookie
+ * is only included when its domain covers the target host. Deriving the domain
+ * by taking the last two labels instead (a.co.uk -> co.uk) would collect
+ * unrelated sites' cookies and hand them to the stream server.
+ */
+export function scopeCookiesToHost(cookies: ReadonlyArray<ScopableCookie>, host: string): string {
+  const hostLower = host.toLowerCase();
+  const scoped = cookies.filter((c) => {
+    const raw = (c.domain ?? '').replace(/^\./, '').toLowerCase();
+    if (!raw) return true; // host-only cookie: the jar already scoped it
+    return hostLower === raw || hostLower.endsWith(`.${raw}`);
+  });
+  return scoped.map((c) => `${c.name}=${c.value}`).join('; ');
+}
+
+/**
+ * Minimal view of a cookie jar, so the collection path can be tested without
+ * Electron. Mirrors what `session.cookies.get` accepts and returns.
+ */
+export interface CookieJar {
+  get(filter: { url?: string; domain?: string }): Promise<ScopableCookie[]>;
+}
+
+/**
+ * Collects the cookies safe to send to the stream behind `url`.
+ *
+ * The jar is queried by url, never by a domain derived from the host: taking
+ * the last two labels (a.co.uk -> co.uk) asks for a public suffix and returns
+ * unrelated sites' cookies before any filtering could help. The per-cookie
+ * domain check is a second line of defence, not the primary one.
+ */
+export async function collectCookiesForUrl(
+  url: string,
+  jar?: CookieJar | null
+): Promise<string> {
   let host: string;
   try {
     host = new URL(url).hostname;
@@ -63,19 +108,9 @@ export async function collectCookiesForUrl(url: string): Promise<string> {
   }
 
   try {
-    const liveSession = session.fromPartition(LIVEHUB_PARTITION);
-    // Fetch by URL and keep only cookies whose domain actually covers this
-    // host. Taking the last two labels (`a.co.uk` -> `co.uk`) would ask the
-    // cookie jar for a public suffix and send unrelated sites' cookies to the
-    // stream server.
-    const cookies = await liveSession.cookies.get({ url });
-    const hostLower = host.toLowerCase();
-    const scoped = cookies.filter((c) => {
-      const raw = (c.domain ?? '').replace(/^\./, '').toLowerCase();
-      if (!raw) return true; // host-only cookie already scoped by the query
-      return hostLower === raw || hostLower.endsWith(`.${raw}`);
-    });
-    return scoped.map((c) => `${c.name}=${c.value}`).join('; ');
+    const target = jar ?? session.fromPartition(LIVEHUB_PARTITION).cookies;
+    const cookies = await target.get({ url });
+    return scopeCookiesToHost(cookies, host);
   } catch {
     return '';
   }
