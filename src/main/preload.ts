@@ -109,8 +109,8 @@ const api: LiveHubAPI = {
   openExternalUrl: (url: string) => ipcRenderer.invoke('livehub:open-external-url', url),
   openReleasePage: () => ipcRenderer.invoke('livehub:open-release-page'),
   getCastStatus: () => ipcRenderer.invoke('livehub:cast-get-status'),
-  updateCastConfig: (patch: CastConfigPatch) =>
-    ipcRenderer.invoke('livehub:cast-update-config', patch),
+  updateCastConfig: (patch: CastConfigPatch, desktopState?: PersistedState) =>
+    ipcRenderer.invoke('livehub:cast-update-config', patch, desktopState),
   refreshRemotePairingQr: () => ipcRenderer.invoke('livehub:cast-refresh-remote-qr'),
   respondCastPairing: (requestId: string, approve: boolean) =>
     ipcRenderer.invoke('livehub:cast-respond-pairing', requestId, approve),

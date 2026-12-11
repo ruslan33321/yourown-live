@@ -23,6 +23,7 @@ import {
   Wand2,
 } from 'lucide-react';
 import { LAYOUT_CONFIGS, PLATFORM_LIST, formatBossKeyShortcut } from '../../shared/platforms';
+import { MAX_STAGE_DOCK_SLOTS, MIN_STAGE_DOCK_SLOTS, clampStageDockCount } from '../../shared/stage-layout';
 import type {
   AppSettings,
   AuthStatusMap,
@@ -39,6 +40,7 @@ interface TopBarProps {
   authStatus: AuthStatusMap;
   onToggleSidebar: () => void;
   onChangeLayout: (layout: LayoutMode) => void;
+  onChangeStageDockCount: (delta: -1 | 1) => void;
   onToggleGlobalMute: () => void;
   onToggleAlwaysOnTop: () => void;
   onToggleAutoQuality: () => void;
@@ -71,7 +73,15 @@ interface TopBarProps {
   onOpenUpdateModal: () => void;
 }
 
-const LAYOUT_ORDER: LayoutMode[] = ['1x1', '1x2', '2x1', '1+2', '2x2'];
+const LAYOUT_ORDER: LayoutMode[] = ['1x1', '1x2', '2x1', '1+2', '2x2', 'stage'];
+const LAYOUT_GLYPH_RECTS: Record<LayoutMode, [number, number, number, number][]> = {
+  '1x1': [[1, 1, 14, 10]],
+  '1x2': [[1, 1, 6.5, 10], [8.5, 1, 6.5, 10]],
+  '2x1': [[1, 1, 14, 4.5], [1, 6.5, 14, 4.5]],
+  '1+2': [[1, 1, 8, 10], [10, 1, 5, 4.5], [10, 6.5, 5, 4.5]],
+  '2x2': [[1, 1, 6.5, 4.5], [8.5, 1, 6.5, 4.5], [1, 6.5, 6.5, 4.5], [8.5, 6.5, 6.5, 4.5]],
+  stage: [[1, 1, 14, 6.2], [1, 8.2, 4, 2.8], [6, 8.2, 4, 2.8], [11, 8.2, 4, 2.8]],
+};
 
 const THEME_LABELS: Record<ThemeMode, string> = {
   light: '浅色',
@@ -81,34 +91,9 @@ const THEME_LABELS: Record<ThemeMode, string> = {
 
 /** Miniature split-screen glyph (16×12) used by the layout switcher. */
 function LayoutGlyph({ mode }: { mode: LayoutMode }) {
-  const rects: Array<[number, number, number, number]> =
-    mode === '1x1'
-      ? [[1, 1, 14, 10]]
-      : mode === '1x2'
-        ? [
-            [1, 1, 6.5, 10],
-            [8.5, 1, 6.5, 10],
-          ]
-        : mode === '2x1'
-          ? [
-              [1, 1, 14, 4.5],
-              [1, 6.5, 14, 4.5],
-            ]
-          : mode === '1+2'
-            ? [
-                [1, 1, 8, 10],
-                [10, 1, 5, 4.5],
-                [10, 6.5, 5, 4.5],
-              ]
-            : [
-                [1, 1, 6.5, 4.5],
-                [8.5, 1, 6.5, 4.5],
-                [1, 6.5, 6.5, 4.5],
-                [8.5, 6.5, 6.5, 4.5],
-              ];
   return (
     <svg className="layout-glyph" width="16" height="12" viewBox="0 0 16 12" aria-hidden="true">
-      {rects.map(([x, y, w, h], i) => (
+      {LAYOUT_GLYPH_RECTS[mode].map(([x, y, w, h], i) => (
         <rect key={i} x={x} y={y} width={w} height={h} rx={1.6} />
       ))}
     </svg>
@@ -142,6 +127,7 @@ export function TopBar({
   authStatus,
   onToggleSidebar,
   onChangeLayout,
+  onChangeStageDockCount,
   onToggleGlobalMute,
   onToggleAlwaysOnTop,
   onToggleAutoQuality,
@@ -174,6 +160,7 @@ export function TopBar({
   onOpenUpdateModal,
 }: TopBarProps) {
   const loggedInCount = PLATFORM_LIST.filter((p) => authStatus[p.id]?.loggedIn).length;
+  const dockCount = clampStageDockCount(settings.stageDockCount);
   const [dmMenuOpen, setDmMenuOpen] = useState(false);
   const [prefsOpen, setPrefsOpen] = useState(false);
   const dmPopoverRef = useRef<HTMLDivElement | null>(null);
@@ -235,6 +222,29 @@ export function TopBar({
             </button>
           ))}
         </div>
+        {settings.layout === 'stage' && (
+          <div className="stage-dock-stepper" role="group" aria-label="副屏数量">
+            <button
+              type="button"
+              className="layout-pill"
+              disabled={dockCount <= MIN_STAGE_DOCK_SLOTS}
+              onClick={() => onChangeStageDockCount(-1)}
+              aria-label="减少副屏"
+            >
+              −
+            </button>
+            <span aria-live="polite">1+{dockCount}</span>
+            <button
+              type="button"
+              className="layout-pill"
+              disabled={dockCount >= MAX_STAGE_DOCK_SLOTS}
+              onClick={() => onChangeStageDockCount(1)}
+              aria-label="增加副屏"
+            >
+              +
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="topbar-right">

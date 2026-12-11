@@ -246,7 +246,12 @@ export const LAYOUT_CONFIGS: Record<
   '2x1': { label: '上下双屏', count: 2, description: '上下双屏 (2×1)' },
   '1+2': { label: '三屏', count: 3, description: '主副三屏 (1+2)' },
   '2x2': { label: '四屏', count: 4, description: '四分屏同看 (2×2)' },
+  stage: { label: '导播台', count: 4, description: '主副导播台（上主下多小屏 · 点击秒切）' },
 };
+
+export function isValidLayoutMode(value: unknown): value is LayoutMode {
+  return typeof value === 'string' && Object.hasOwn(LAYOUT_CONFIGS, value);
+}
 
 export const DEFAULT_GROUPS = ['全部', 'LOL', '王者', '户外', '娱乐', '综合', '网页'];
 export const AUTO_GROUP_VALUE = '__auto__';

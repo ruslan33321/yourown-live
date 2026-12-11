@@ -5,7 +5,6 @@ import { ensurePaneUids } from '../shared/pane-identity';
 import {
   DEFAULT_BOSS_KEY_SHORTCUT,
   DEFAULT_GROUPS,
-  LAYOUT_CONFIGS,
   PLATFORM_LIST,
   SAMPLE_CHANNELS,
   findMatchingLiveChannel,
@@ -18,6 +17,15 @@ import {
   parseLiveInput,
   sanitizeXiaohongshuHostId,
 } from '../shared/platforms';
+import {
+  DEFAULT_STAGE_ROW_RATIO,
+  clampStageDockCount,
+  getVisibleSlotCount,
+  promoteStageMainInSettings,
+  resizeStageDockInSettings,
+  resolveStageMainSlotIndex,
+  syncStageDockOrder,
+} from '../shared/stage-layout';
 import type {
   AppSettings,
   AppUpdateCheckResult,
@@ -123,7 +131,30 @@ function isPlaceholderChannelName(ch: Channel): boolean {
 
 export function App() {
   const [channels, setChannels] = useState<Channel[]>(SAMPLE_CHANNELS);
-  const [settings, setSettings] = useState<AppSettings>(FALLBACK_SETTINGS);
+  // 主屏槽位和副屏顺序一起提交，确保每次渲染都拿到完整的布局。
+  const [{ settings, stageDockOrder }, setLayoutState] = useState<{
+    settings: AppSettings;
+    stageDockOrder: number[];
+  }>({ settings: FALLBACK_SETTINGS, stageDockOrder: [] });
+  const setSettings = useCallback((update: AppSettings | ((prev: AppSettings) => AppSettings)) => {
+    setLayoutState((prev) => {
+      const next = typeof update === 'function' ? update(prev.settings) : update;
+      if (next === prev.settings) return prev;
+      const visibleCount = getVisibleSlotCount(next);
+      const mainSlot = resolveStageMainSlotIndex(next);
+      const syncOrder = next.layout === 'stage' && (
+        prev.settings.layout !== 'stage' ||
+        visibleCount !== getVisibleSlotCount(prev.settings) ||
+        mainSlot !== resolveStageMainSlotIndex(prev.settings)
+      );
+      return {
+        settings: next,
+        stageDockOrder: syncOrder
+          ? syncStageDockOrder(prev.stageDockOrder, visibleCount, mainSlot)
+          : prev.stageDockOrder,
+      };
+    });
+  }, []);
   const [authStatus, setAuthStatus] = useState<AuthStatusMap>(DEFAULT_AUTH_STATUS);
   const [reloadEpochs, setReloadEpochs] = useState<Record<PlatformId, number>>(DEFAULT_EPOCHS);
   const [slotReloadTicks, setSlotReloadTicks] = useState<number[]>([0, 0, 0, 0]);
@@ -161,6 +192,8 @@ export function App() {
   hydratedRef.current = hydrated;
   const activeSlotRef = useRef(activeSlotIndex);
   activeSlotRef.current = activeSlotIndex;
+  const fullscreenSlotRef = useRef(fullscreenSlotIndex);
+  fullscreenSlotRef.current = fullscreenSlotIndex;
   const checkingStatusesRef = useRef(false);
   const prevChannelOptionsRef = useRef<{ sig: string; list: ReadonlyArray<ChannelQuickOption> }>({
     sig: '',
@@ -276,6 +309,9 @@ export function App() {
       }
       setChannels(state.channels);
       setSettings(state.settings);
+      if (state.settings.layout === 'stage') {
+        setActiveSlotIndex(resolveStageMainSlotIndex(state.settings));
+      }
       setWebviewPreloadPath(preloadPath);
       applyAuthStatusUpdate(initialAuth);
       authHydratedRef.current = true;
@@ -609,14 +645,34 @@ export function App() {
     }
   }, [hydrated, bossHidden, settings.sidebarCollapsed, refreshLiveStatuses]);
 
+  const visibleCount = getVisibleSlotCount(settings);
+  const stageMainSlotIndex = resolveStageMainSlotIndex(settings);
   const playingChannelIds = useMemo(() => {
-    const visibleCount = LAYOUT_CONFIGS[settings.layout].count;
     const ids = new Set<string>();
     settings.panes.slice(0, visibleCount).forEach((p) => {
       if (p.channelId && p.url) ids.add(p.channelId);
     });
     return ids;
-  }, [settings.layout, settings.panes]);
+  }, [visibleCount, settings.panes]);
+
+  const handlePromoteStageMain = useCallback((slotIndex: number) => {
+    const current = settingsRef.current;
+    const promotion = promoteStageMainInSettings(current, slotIndex);
+    if (!promotion.promoted) return;
+
+    setLayoutState((prev) => {
+      const result = prev.settings === current ? promotion : promoteStageMainInSettings(prev.settings, slotIndex);
+      if (!result.promoted) return prev;
+      return {
+        settings: result.settings,
+        stageDockOrder: syncStageDockOrder(
+          prev.stageDockOrder, getVisibleSlotCount(result.settings), result.nextMain, result.prevMain
+        ),
+      };
+    });
+    setActiveSlotIndex(slotIndex);
+    setMaximizedSlotIndex((cur) => (cur !== null && cur !== slotIndex ? null : cur));
+  }, []);
 
   const loadUrlInPane = useCallback(
     (
@@ -772,14 +828,19 @@ export function App() {
 
   const openChannelSmart = useCallback(
     (channel: Channel) => {
-      const visibleCount = LAYOUT_CONFIGS[settings.layout].count;
-      const visiblePanes = settings.panes.slice(0, visibleCount);
+      const current = settingsRef.current;
+      const visibleCount = getVisibleSlotCount(current);
+      const visiblePanes = current.panes.slice(0, visibleCount);
+      const activeSlotIndex = activeSlotRef.current;
 
       const existing = visiblePanes.find((p) => p.channelId === channel.id && p.url);
       if (existing) {
         if (existing.url !== channel.url) {
           loadChannelInPane(existing.slotIndex, channel);
-        } else {
+        }
+        if (current.layout === 'stage' && existing.slotIndex !== resolveStageMainSlotIndex(current)) {
+          handlePromoteStageMain(existing.slotIndex);
+        } else if (existing.url === channel.url) {
           setActiveSlotIndex(existing.slotIndex);
         }
         return;
@@ -793,19 +854,29 @@ export function App() {
 
       loadChannelInPane(targetSlot, channel);
     },
-    [settings.layout, settings.panes, activeSlotIndex, loadChannelInPane]
+    [handlePromoteStageMain, loadChannelInPane]
   );
 
   const openUnbookmarkedStreamerSmart = useCallback(
     (item: { platform: PlatformId; roomId: string; url: string; displayName: string }) => {
-      const visibleCount = LAYOUT_CONFIGS[settings.layout].count;
-      const visiblePanes = settings.panes.slice(0, visibleCount);
+      const current = settingsRef.current;
+      const visibleCount = getVisibleSlotCount(current);
+      const visiblePanes = current.panes.slice(0, visibleCount);
+      const activeSlotIndex = activeSlotRef.current;
       const normUrl = item.url.trim().toLowerCase();
-      const existing = visiblePanes.find(
-        (p) => p.url && p.url.trim().toLowerCase() === normUrl
-      );
+      const existing = visiblePanes.find((p) => {
+        if (!p.url) return false;
+        if (p.url.trim().toLowerCase() === normUrl) return true;
+        if (current.layout !== 'stage' || p.platform !== item.platform) return false;
+        const parsed = parseLiveInput(p.url, item.platform);
+        return parsed.ok && parsed.platform === item.platform && parsed.roomId === item.roomId;
+      });
       if (existing) {
-        setActiveSlotIndex(existing.slotIndex);
+        if (current.layout === 'stage' && existing.slotIndex !== resolveStageMainSlotIndex(current)) {
+          handlePromoteStageMain(existing.slotIndex);
+        } else {
+          setActiveSlotIndex(existing.slotIndex);
+        }
         return;
       }
       const activePane = visiblePanes.find((p) => p.slotIndex === activeSlotIndex);
@@ -816,7 +887,7 @@ export function App() {
 
       loadUrlInPane(targetSlot, item.url, item.displayName, null, item.platform);
     },
-    [settings.layout, settings.panes, activeSlotIndex, loadUrlInPane]
+    [handlePromoteStageMain, loadUrlInPane]
   );
 
   const handleAddChannel = useCallback(
@@ -1386,6 +1457,15 @@ export function App() {
 
   const handleSwapPanes = useCallback((fromSlot: number, toSlot: number) => {
     if (fromSlot === toSlot) return;
+    const current = settingsRef.current;
+    if (current.layout === 'stage') {
+      const mainSlot = resolveStageMainSlotIndex(current);
+      const dockSlot = fromSlot === mainSlot ? toSlot : toSlot === mainSlot ? fromSlot : null;
+      if (dockSlot !== null && Number.isInteger(dockSlot) && dockSlot >= 0 && dockSlot < getVisibleSlotCount(current)) {
+        handlePromoteStageMain(dockSlot);
+        return;
+      }
+    }
     setSettings((prev) => {
       const a = prev.panes[fromSlot];
       const b = prev.panes[toSlot];
@@ -1415,34 +1495,112 @@ export function App() {
       return cur;
     });
     setActiveSlotIndex(toSlot);
-  }, []);
+  }, [handlePromoteStageMain]);
 
-  const handleChangeLayout = useCallback((layout: LayoutMode) => {
-    const nextCount = LAYOUT_CONFIGS[layout].count;
-    watchStatsTracker.clearInactiveSlotsFrom(nextCount);
-    setMaximizedSlotIndex((cur) => (cur !== null && cur >= nextCount ? null : cur));
-    setFullscreenSlotIndex((cur) => {
-      if (cur !== null && cur >= nextCount) {
-        void window.livehub?.setPlayerWindowFullScreen?.(false);
-        return null;
-      }
-      return cur;
-    });
-    setActiveSlotIndex((cur) => (cur >= nextCount ? 0 : cur));
+  const handleUpdateCastConfig = useCallback(async (patch: CastConfigPatch, desktopSettings?: AppSettings) => {
+    if (typeof window.livehub?.updateCastConfig !== 'function') return;
+    const expectedCastTarget = (desktopSettings ?? settingsRef.current).castTargetSlotIndex;
+    const desktopState = desktopSettings && {
+      channels: channelsRef.current,
+      settings: desktopSettings,
+      revision: stateRevisionRef.current,
+    };
+    const next = await window.livehub.updateCastConfig(patch, desktopState);
+    setCastStatus(next);
     setSettings((prev) => ({
       ...prev,
-      layout,
-      // Fix "ghost solo": never leave soloSlotIndex pointing at a hidden slot when shrinking layout
-      soloSlotIndex:
-        prev.soloSlotIndex !== null && prev.soloSlotIndex >= nextCount
-          ? null
-          : prev.soloSlotIndex,
-      splitRatios:
-        layout === '1+2'
-          ? { col: 64, row: prev.splitRatios?.row ?? 50 }
-          : { col: 50, row: 50 },
+      ...(next.bindAddress ? { castBindAddress: next.bindAddress } : {}),
+      castPort: next.port,
+      castTargetSlotIndex: prev.castTargetSlotIndex === expectedCastTarget
+        ? next.targetSlotIndex
+        : prev.castTargetSlotIndex,
+      castLocalSuspend: next.localSuspendOnPlaying,
+      castDanmakuScale: next.tvDanmakuScale,
     }));
+  }, [setSettings]);
+
+  const exitSlotFullscreen = useCallback(() => {
+    setFullscreenSlotIndex(null);
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+    void window.livehub?.setPlayerWindowFullScreen?.(false);
   }, []);
+
+  const clearHiddenSlots = useCallback((nextCount: number) => {
+    watchStatsTracker.clearInactiveSlotsFrom(nextCount);
+    setMaximizedSlotIndex((cur) => (cur !== null && cur >= nextCount ? null : cur));
+    if (fullscreenSlotRef.current !== null && fullscreenSlotRef.current >= nextCount) {
+      exitSlotFullscreen();
+    }
+    setActiveSlotIndex((cur) => (cur >= nextCount ? 0 : cur));
+  }, [exitSlotFullscreen]);
+
+  const handleChangeStageDockCount = useCallback((delta: -1 | 1) => {
+    const current = settingsRef.current;
+    if (current.layout !== 'stage') return;
+    const dockCount = clampStageDockCount(current.stageDockCount);
+    const nextDockCount = clampStageDockCount(dockCount + delta);
+    if (nextDockCount === dockCount) return;
+
+    const result = resizeStageDockInSettings(current, nextDockCount, stageDockOrder);
+    const { migratedSlots, nextVisibleCount } = result;
+    let castTarget: number | null = null;
+    if (castStatus?.listening && migratedSlots) {
+      if (castStatus.targetSlotIndex === migratedSlots.from) castTarget = migratedSlots.to;
+      else if (castStatus.targetSlotIndex === migratedSlots.to) castTarget = migratedSlots.from;
+    }
+    const nextSettings = castTarget === null
+      ? result.settings
+      : { ...result.settings, castTargetSlotIndex: castTarget };
+
+    setLayoutState({ settings: nextSettings, stageDockOrder: result.dockOrder });
+    if (nextDockCount < dockCount) {
+      watchStatsTracker.clearInactiveSlotsFrom(nextVisibleCount);
+      const remapVisibleSlot = (slot: number | null) => {
+        if (migratedSlots && slot === migratedSlots.from) return migratedSlots.to;
+        return slot !== null && slot >= nextVisibleCount ? null : slot;
+      };
+      const nextMain = resolveStageMainSlotIndex(nextSettings);
+      setActiveSlotIndex((cur) => remapVisibleSlot(cur) ?? nextMain);
+      setMaximizedSlotIndex(remapVisibleSlot);
+      const fullscreenSlot = fullscreenSlotRef.current;
+      const nextFullscreenSlot = remapVisibleSlot(fullscreenSlot);
+      if (nextFullscreenSlot === null && fullscreenSlot !== null) exitSlotFullscreen();
+      else if (nextFullscreenSlot !== fullscreenSlot) setFullscreenSlotIndex(nextFullscreenSlot);
+    }
+    if (castTarget !== null) {
+      void handleUpdateCastConfig({ targetSlotIndex: castTarget }, nextSettings).catch((error) => {
+        console.error('缩减副屏后更新投屏目标失败', error);
+      });
+    }
+  }, [castStatus, exitSlotFullscreen, handleUpdateCastConfig, stageDockOrder]);
+
+  const handleChangeLayout = useCallback((layout: LayoutMode) => {
+    const current = settingsRef.current;
+    if (layout === 'stage' && current.layout === 'stage') return;
+    const nextCount = getVisibleSlotCount({ layout, stageDockCount: current.stageDockCount });
+    const activeSlot = activeSlotRef.current;
+    clearHiddenSlots(nextCount);
+    setSettings((prev) => {
+      const next = { ...prev, layout };
+      const visibleCount = getVisibleSlotCount(next);
+      if (next.soloSlotIndex !== null && next.soloSlotIndex >= visibleCount) next.soloSlotIndex = null;
+
+      if (layout === 'stage') {
+        next.stageDockCount = clampStageDockCount(prev.stageDockCount);
+        next.stageMainSlotIndex = activeSlot < visibleCount && prev.panes[activeSlot]?.url
+          ? activeSlot
+          : resolveStageMainSlotIndex(next);
+        next.splitRatios = { col: prev.splitRatios?.col ?? 50, row: DEFAULT_STAGE_ROW_RATIO };
+        return next;
+      }
+
+      next.splitRatios =
+        layout === '1+2'
+          ? { col: 64, row: prev.layout === 'stage' ? 50 : prev.splitRatios?.row ?? 50 }
+          : { col: 50, row: 50 };
+      return next;
+    });
+  }, [clearHiddenSlots, setSettings]);
 
   const handleToggleMaximize = useCallback((slotIndex: number) => {
     setMaximizedSlotIndex((cur) => (cur === slotIndex ? null : slotIndex));
@@ -1586,20 +1744,6 @@ export function App() {
     setCastModalOpen(true);
   }, []);
 
-  const handleUpdateCastConfig = useCallback(async (patch: CastConfigPatch) => {
-    if (typeof window.livehub?.updateCastConfig !== 'function') return;
-    const next = await window.livehub.updateCastConfig(patch);
-    setCastStatus(next);
-    setSettings((prev) => ({
-      ...prev,
-      ...(next.bindAddress ? { castBindAddress: next.bindAddress } : {}),
-      castPort: next.port,
-      castTargetSlotIndex: next.targetSlotIndex,
-      castLocalSuspend: next.localSuspendOnPlaying,
-      castDanmakuScale: next.tvDanmakuScale,
-    }));
-  }, []);
-
   const handleRefreshRemoteQr = useCallback(async () => {
     if (typeof window.livehub?.refreshRemotePairingQr !== 'function') return;
     const next = await window.livehub.refreshRemotePairingQr();
@@ -1704,7 +1848,8 @@ export function App() {
 
       if (loginModalOpen || updateModalOpen || watchStatsModalOpen || castModalOpen) return;
 
-      const visibleCount = LAYOUT_CONFIGS[settingsRef.current.layout].count;
+      const current = settingsRef.current;
+      const visibleCount = getVisibleSlotCount(current);
       if (e.key >= '1' && e.key <= '4') {
         const idx = Number(e.key) - 1;
         if (idx < visibleCount) {
@@ -1729,6 +1874,7 @@ export function App() {
       }
 
       if (e.key === 'Tab' && visibleCount > 1 && maximizedSlotIndex === null) {
+        if (current.layout === 'stage') return;
         e.preventDefault();
         setActiveSlotIndex((cur) => (cur + 1) % visibleCount);
       }
@@ -1800,6 +1946,7 @@ export function App() {
           setSettings((prev) => ({ ...prev, sidebarCollapsed: !prev.sidebarCollapsed }))
         }
         onChangeLayout={handleChangeLayout}
+        onChangeStageDockCount={handleChangeStageDockCount}
         onToggleGlobalMute={() =>
           setSettings((prev) => ({ ...prev, globalMuted: !prev.globalMuted }))
         }
@@ -1929,6 +2076,9 @@ export function App() {
 
         <SplitGrid
           settings={settings}
+          stageMainSlotIndex={stageMainSlotIndex}
+          stageDockOrder={stageDockOrder}
+          onPromoteStageMain={handlePromoteStageMain}
           bossHidden={bossHidden}
           authStatus={authStatus}
           reloadEpochs={reloadEpochs}

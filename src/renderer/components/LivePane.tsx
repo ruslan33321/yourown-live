@@ -302,6 +302,9 @@ function adaptUrlForUaMode(
 
 interface LivePaneProps {
   pane: PaneSlot;
+  stageRole?: 'main' | 'dock';
+  stageDockColumn?: number;
+  onPromoteStageMain?: (slotIndex: number) => void;
   isActive: boolean;
   isSolo: boolean;
   isMaximized: boolean;
@@ -309,7 +312,7 @@ interface LivePaneProps {
   isHiddenByMaximize: boolean;
   isObscured?: boolean;
   /** 该分屏在当前布局下的可视矩形；null 表示不可见（保持挂载但隐藏并停流）。 */
-  layoutRect?: { left: string; top: string; width: string; height: string } | null;
+
   bossHidden?: boolean;
   isPlayerFullscreen: boolean;
   effectiveMuted: boolean;
@@ -397,13 +400,15 @@ interface LivePaneProps {
 
 export const LivePane = memo(function LivePane({
   pane,
+  stageRole,
+  stageDockColumn,
+  onPromoteStageMain,
   isActive,
   isSolo,
   isMaximized,
   canMaximize,
   isHiddenByMaximize,
   isObscured = false,
-  layoutRect,
   bossHidden = false,
   isPlayerFullscreen,
   effectiveMuted,
@@ -554,6 +559,8 @@ export const LivePane = memo(function LivePane({
   const webUaMode: WebUserAgentMode = pane.webUserAgentMode ?? 'desktop';
   const webZoomSetting = pane.webZoom ?? 'auto';
   const isWebPane = Boolean(pane.url && pane.platform === 'web');
+  const compactDock = stageRole === 'dock' && !isMaximized && !isPlayerFullscreen;
+  const isDockInteractiveSwitch = compactDock && Boolean(pane.url);
 
   const platformMeta = pane.platform ? getChannelPlatformMeta(pane.platform) : null;
 
@@ -2255,6 +2262,7 @@ export const LivePane = memo(function LivePane({
   const ultraCompactWebBar = paneWidth === 0 || paneWidth < 600;
   const microCompactWebBar = paneWidth > 0 && paneWidth < 420;
   const nanoCompactWebBar = paneWidth > 0 && paneWidth < 290;
+  const compactStageWebBar = isDockInteractiveSwitch && (paneWidth === 0 || paneWidth < 380);
 
   const handleStepWebZoom = (delta: number) => {
     const next = Math.max(0.35, Math.min(1.5, Math.round((effectiveWebZoom + delta) * 20) / 20));
@@ -2312,6 +2320,48 @@ export const LivePane = memo(function LivePane({
     ? pane.platform
     : webCookiePlatform;
 
+  const handleMakeMain = () => {
+    if (stageRole === 'dock') onPromoteStageMain?.(pane.slotIndex);
+    else onSwapPanes(pane.slotIndex, 0);
+  };
+  const showMakeMain = isDockInteractiveSwitch || (!stageRole && pane.slotIndex > 0 && !isMaximized);
+  const hasInteractiveStatus = isCastSuspended || (!isLoading && (
+    (useDirectStream && (!directStream?.ok || Boolean(directPlayError))) ||
+    (isWebPane && Boolean(webLoadError))
+  ));
+  const stageDockSwitchOverlay = isDockInteractiveSwitch && !hasInteractiveStatus && (
+    <div
+      className="stage-dock-switch-overlay"
+      role="button"
+      tabIndex={0}
+      aria-label={`将 ${pane.title} 切为主屏`}
+      onMouseDown={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
+        onPromoteStageMain?.(pane.slotIndex);
+      }}
+      onKeyDown={(e) => {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat) onPromoteStageMain?.(pane.slotIndex);
+      }}
+    >
+      <span className="stage-dock-pill" aria-hidden="true"><ArrowUpLeft size={13} /> 切为主屏</span>
+      <span className="stage-dock-caption" aria-hidden="true">
+        {platformMeta && (
+          <span className="platform-badge" style={{ color: platformMeta.color, background: platformMeta.bgTint }}>
+            {platformMeta.shortName}
+          </span>
+        )}
+        <span className="stage-dock-title">{pane.title}</span>
+        <span className="stage-dock-audio" title={effectiveMuted ? '已静音' : '声音已开启'}>
+          {effectiveMuted ? <VolumeX size={13} /> : <Volume2 size={13} />}
+        </span>
+      </span>
+    </div>
+  );
+
   return (
     <div
       ref={paneWrapperRef}
@@ -2319,21 +2369,9 @@ export const LivePane = memo(function LivePane({
         isWebPane ? 'is-web-pane' : ''
       } ${dragOver ? 'drag-over' : ''} ${isMaximized ? 'is-maximized' : ''} ${
         isHiddenByMaximize ? 'is-hidden-by-max' : ''
-      } ${isPlayerFullscreen ? 'is-player-fullscreen' : ''}`}
+      } ${isPlayerFullscreen ? 'is-player-fullscreen' : ''} ${stageRole ? `is-stage-${stageRole}` : ''}`}
       data-pane-slot={pane.slotIndex}
-      style={
-        layoutRect === null
-          ? { position: 'absolute', left: 0, top: 0, width: 0, height: 0, visibility: 'hidden' }
-          : layoutRect
-            ? {
-                position: 'absolute',
-                left: layoutRect.left,
-                top: layoutRect.top,
-                width: layoutRect.width,
-                height: layoutRect.height,
-              }
-            : undefined
-      }
+      style={compactDock && stageDockColumn ? { gridColumn: stageDockColumn } : undefined}
       onMouseDown={() => onSelectPane(pane.slotIndex)}
       onDragOver={(e) => {
         e.preventDefault();
@@ -2349,6 +2387,7 @@ export const LivePane = memo(function LivePane({
           } ${microCompactWebBar ? 'is-micro-compact' : ''} ${
             nanoCompactWebBar ? 'is-nano-compact' : ''
           }`}
+          onMouseDown={isDockInteractiveSwitch ? (e) => e.stopPropagation() : undefined}
           onClick={(e) => e.stopPropagation()}
         >
           <div className="web-bar-left">
@@ -2443,49 +2482,51 @@ export const LivePane = memo(function LivePane({
               </button>
             )}
 
-            <div className="web-zoom-group">
-              {!ultraCompactWebBar && (
+            {!compactStageWebBar && (
+              <div className="web-zoom-group">
+                {!ultraCompactWebBar && (
+                  <button
+                    className="pane-btn web-icon-btn"
+                    onClick={() => handleStepWebZoom(-0.1)}
+                    disabled={effectiveWebZoom <= 0.35}
+                    title="缩小网页显示比例"
+                  >
+                    <ZoomOut size={12} />
+                  </button>
+                )}
                 <button
-                  className="pane-btn web-icon-btn"
-                  onClick={() => handleStepWebZoom(-0.1)}
-                  disabled={effectiveWebZoom <= 0.35}
-                  title="缩小网页显示比例"
+                  className={`pane-btn web-zoom-pill ${webZoomSetting === 'auto' ? 'is-auto' : ''}`}
+                  onClick={handleResetOrCycleWebZoom}
+                  title={
+                    ultraCompactWebBar
+                      ? webZoomSetting === 'auto'
+                        ? `当前宽度自适应 (${Math.round(effectiveWebZoom * 100)}%)，点击循环切换 50% / 75% / 100% / 自适应`
+                        : `当前手动缩放 ${Math.round(effectiveWebZoom * 100)}%，点击循环切换或恢复自适应`
+                      : webZoomSetting === 'auto'
+                        ? `当前已开启宽度自适应缩放 (${Math.round(effectiveWebZoom * 100)}%)，点击切换 100%`
+                        : `当前手动缩放 ${Math.round(effectiveWebZoom * 100)}%，点击恢复宽度自适应`
+                  }
                 >
-                  <ZoomOut size={12} />
+                  <span>
+                    {webZoomSetting === 'auto'
+                      ? `${ultraCompactWebBar ? '' : '适配 '}${Math.round(effectiveWebZoom * 100)}%`
+                      : `${Math.round(effectiveWebZoom * 100)}%`}
+                  </span>
                 </button>
-              )}
-              <button
-                className={`pane-btn web-zoom-pill ${webZoomSetting === 'auto' ? 'is-auto' : ''}`}
-                onClick={handleResetOrCycleWebZoom}
-                title={
-                  ultraCompactWebBar
-                    ? webZoomSetting === 'auto'
-                      ? `当前宽度自适应 (${Math.round(effectiveWebZoom * 100)}%)，点击循环切换 50% / 75% / 100% / 自适应`
-                      : `当前手动缩放 ${Math.round(effectiveWebZoom * 100)}%，点击循环切换或恢复自适应`
-                    : webZoomSetting === 'auto'
-                      ? `当前已开启宽度自适应缩放 (${Math.round(effectiveWebZoom * 100)}%)，点击切换 100%`
-                      : `当前手动缩放 ${Math.round(effectiveWebZoom * 100)}%，点击恢复宽度自适应`
-                }
-              >
-                <span>
-                  {webZoomSetting === 'auto'
-                    ? `${ultraCompactWebBar ? '' : '适配 '}${Math.round(effectiveWebZoom * 100)}%`
-                    : `${Math.round(effectiveWebZoom * 100)}%`}
-                </span>
-              </button>
-              {!ultraCompactWebBar && (
-                <button
-                  className="pane-btn web-icon-btn"
-                  onClick={() => handleStepWebZoom(0.1)}
-                  disabled={effectiveWebZoom >= 1.5}
-                  title="放大网页显示比例"
-                >
-                  <ZoomIn size={12} />
-                </button>
-              )}
-            </div>
+                {!ultraCompactWebBar && (
+                  <button
+                    className="pane-btn web-icon-btn"
+                    onClick={() => handleStepWebZoom(0.1)}
+                    disabled={effectiveWebZoom >= 1.5}
+                    title="放大网页显示比例"
+                  >
+                    <ZoomIn size={12} />
+                  </button>
+                )}
+              </div>
+            )}
 
-            {freeWebDetectedLiveRoom && (
+            {freeWebDetectedLiveRoom && !compactStageWebBar && (
               <button
                 className="pane-btn direct-badge"
                 onClick={() =>
@@ -2505,22 +2546,24 @@ export const LivePane = memo(function LivePane({
               </button>
             )}
 
-            <button
-              className={`pane-btn ${compactWebBar ? 'web-icon-btn' : ''} ${
-                webUaMode === 'mobile' ? 'web-ua-mobile' : ''
-              }`}
-              onClick={handleToggleWebUaMode}
-              title={
-                webUaMode === 'mobile'
-                  ? '当前：手机版排版（适合窄屏刷B站/微博），点击切回桌面版'
-                  : '当前：桌面版排版，点击切换手机版以适配窄屏'
-              }
-            >
-              {webUaMode === 'mobile' ? <Smartphone size={12} /> : <Monitor size={12} />}
-              {!compactWebBar && <span>{webUaMode === 'mobile' ? '手机' : '桌面'}</span>}
-            </button>
+            {!compactStageWebBar && (
+              <button
+                className={`pane-btn ${compactWebBar ? 'web-icon-btn' : ''} ${
+                  webUaMode === 'mobile' ? 'web-ua-mobile' : ''
+                }`}
+                onClick={handleToggleWebUaMode}
+                title={
+                  webUaMode === 'mobile'
+                    ? '当前：手机版排版（适合窄屏刷B站/微博），点击切回桌面版'
+                    : '当前：桌面版排版，点击切换手机版以适配窄屏'
+                }
+              >
+                {webUaMode === 'mobile' ? <Smartphone size={12} /> : <Monitor size={12} />}
+                {!compactWebBar && <span>{webUaMode === 'mobile' ? '手机' : '桌面'}</span>}
+              </button>
+            )}
 
-            {!microCompactWebBar && (
+            {(!microCompactWebBar || isDockInteractiveSwitch) && (
               <button
                 className={`pane-btn ${compactWebBar ? 'web-icon-btn' : ''} ${
                   isSolo ? 'solo-active' : ''
@@ -2551,11 +2594,11 @@ export const LivePane = memo(function LivePane({
               </button>
             )}
 
-            {pane.slotIndex > 0 && !isMaximized && !ultraCompactWebBar && (
+            {showMakeMain && (isDockInteractiveSwitch || !ultraCompactWebBar) && (
               <button
                 className="pane-btn web-icon-btn"
-                onClick={() => onSwapPanes(pane.slotIndex, 0)}
-                title="切为主屏（与 1 号画面互换）"
+                onClick={handleMakeMain}
+                title={isDockInteractiveSwitch ? '切为主屏' : '切为主屏（与 1 号画面互换）'}
               >
                 <ArrowUpLeft size={12} />
               </button>
@@ -2581,7 +2624,11 @@ export const LivePane = memo(function LivePane({
           </div>
         </div>
       ) : (
-        <div className={`pane-toolbar ${isSolo || isMaximized ? 'pinned-bar' : ''}`}>
+        <div
+          className={`pane-toolbar ${isSolo || isMaximized ? 'pinned-bar' : ''}`}
+          onMouseDown={isDockInteractiveSwitch ? (e) => e.stopPropagation() : undefined}
+          onClick={(e) => e.stopPropagation()}
+        >
           <div className="pane-toolbar-left">
             <div
               className="pane-drag-handle"
@@ -2631,7 +2678,7 @@ export const LivePane = memo(function LivePane({
             </div>
           </div>
 
-          <div className="pane-toolbar-right" onClick={(e) => e.stopPropagation()}>
+          <div className="pane-toolbar-right">
             {channelOptions.length > 0 && (
               <select
                 className="pane-btn pane-channel-select"
@@ -2749,7 +2796,7 @@ export const LivePane = memo(function LivePane({
                 )}
 
                 <button
-                  className={`pane-btn ${isSolo ? 'solo-active' : ''}`}
+                  className={`pane-btn stage-dock-control ${isSolo ? 'solo-active' : ''}`}
                   onClick={() => onToggleSolo(pane.slotIndex)}
                   title={isSolo ? '取消独听' : `独听（快捷键 ${pane.slotIndex + 1}）`}
                 >
@@ -2758,7 +2805,7 @@ export const LivePane = memo(function LivePane({
                 </button>
 
                 <button
-                  className={`pane-btn ${effectiveMuted ? 'muted-active' : ''}`}
+                  className={`pane-btn stage-dock-control ${effectiveMuted ? 'muted-active' : ''}`}
                   onClick={() => onToggleMute(pane.slotIndex)}
                   title={effectiveMuted ? '取消静音 (M)' : '静音此画面 (M)'}
                 >
@@ -2836,7 +2883,7 @@ export const LivePane = memo(function LivePane({
 
                 {canMaximize && (
                   <button
-                    className={`pane-btn ${isMaximized ? 'solo-active' : ''}`}
+                    className={`pane-btn stage-dock-control ${isMaximized ? 'solo-active' : ''}`}
                     onClick={() => onToggleMaximize(pane.slotIndex)}
                     title={isMaximized ? '还原分屏布局 (Esc)' : '临时单屏放大（不破坏当前分屏布局）'}
                   >
@@ -2844,22 +2891,22 @@ export const LivePane = memo(function LivePane({
                   </button>
                 )}
 
-                {pane.slotIndex > 0 && !isMaximized && (
+                {showMakeMain && (
                   <button
-                    className="pane-btn hud-optional"
-                    onClick={() => onSwapPanes(pane.slotIndex, 0)}
-                    title="切为主屏（与 1 号主画面互换）"
+                    className={`pane-btn ${isDockInteractiveSwitch ? 'stage-dock-control' : 'hud-optional'}`}
+                    onClick={handleMakeMain}
+                    title={isDockInteractiveSwitch ? '切为主屏' : '切为主屏（与 1 号主画面互换）'}
                   >
                     <ArrowUpLeft size={12} />
                   </button>
                 )}
 
-                <button className="pane-btn" onClick={handleReload} title="刷新该直播间 (R)">
+                <button className="pane-btn stage-dock-control" onClick={handleReload} title="刷新该直播间 (R)">
                   <RefreshCw size={12} />
                 </button>
 
                 <button
-                  className="pane-btn"
+                  className="pane-btn stage-dock-control"
                   onClick={() => onClearPane(pane.slotIndex)}
                   title="关闭此画面"
                 >
@@ -2898,6 +2945,7 @@ export const LivePane = memo(function LivePane({
           {directStream?.ok && !directPlayError ? (
             <DirectPlayer
               slotIndex={pane.slotIndex}
+              compactDock={compactDock}
               platform={parsedTarget?.platform}
               roomId={parsedTarget?.roomId}
               anchorName={directStream.anchorName}
@@ -3274,6 +3322,7 @@ export const LivePane = memo(function LivePane({
               </div>
             </div>
           )}
+          {stageDockSwitchOverlay}
         </div>
       ) : pane.url && webviewPreloadPath ? (
         isCastSuspended ? (
@@ -3442,6 +3491,7 @@ export const LivePane = memo(function LivePane({
           </div>
         </div>
       )}
+      {!isWebPane && stageDockSwitchOverlay}
     </div>
   );
 });

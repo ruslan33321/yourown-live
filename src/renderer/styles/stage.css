@@ -2,16 +2,90 @@
  * Stage: split grid, panes, floating pane HUD, empty canvas, web panes
  * ========================================================================== */
 
-/*
- * 分屏不再使用 CSS Grid 自动排布。每个 .pane-wrapper 的 left/top/width/height
- * 由 React 按 slotRect(layout, slotIndex, colRatio, rowRatio) 写成 inline style。
- * 原因：<webview> 在 DOM 中被移动到别处会销毁 Chromium guest，导致视频中断；
- * 只有保持 DOM 顺序、只改定位才能让互换不断播。详见 docs/adr/0002。
- */
 .split-grid {
   position: relative;
   width: 100%;
   height: 100%;
+  display: grid;
+  gap: 8px;
+}
+
+.split-grid.layout-1x1 {
+  grid-template-columns: 1fr;
+  grid-template-rows: 1fr;
+}
+
+.split-grid.layout-1x2 {
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr;
+}
+
+.split-grid.layout-2x1 {
+  grid-template-columns: 1fr;
+  grid-template-rows: 1fr 1fr;
+}
+
+.split-grid.layout-1plus2 {
+  grid-template-columns: 1.75fr 1fr;
+  grid-template-rows: 1fr 1fr;
+}
+
+.split-grid.layout-1plus2 .pane-wrapper:first-child {
+  grid-row: 1 / 3;
+}
+
+.split-grid.layout-2x2 {
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr 1fr;
+}
+
+.split-grid.layout-stage {
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.split-grid.layout-stage::-webkit-scrollbar {
+  height: 6px;
+}
+
+.split-grid.layout-stage::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: var(--r-pill);
+}
+
+.split-grid.layout-stage .pane-wrapper.is-stage-main {
+  grid-row: 1;
+  grid-column: 1 / -1;
+  position: sticky;
+  left: 0;
+  width: 100cqw;
+  justify-self: start;
+}
+
+.split-grid.layout-stage .pane-wrapper.is-stage-dock {
+  grid-row: 2;
+  min-width: 210px;
+  transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+}
+
+.split-grid.layout-stage.has-maximized {
+  overflow-x: hidden;
+}
+
+.split-grid.layout-stage.has-maximized .pane-wrapper.is-maximized:not(.is-player-fullscreen) {
+  position: relative !important;
+  left: auto !important;
+  width: auto !important;
+  min-width: 0;
+  justify-self: stretch;
+  grid-column: 1 / -1 !important;
+  grid-row: 1 / -1 !important;
+}
+
+.split-grid.has-maximized .pane-wrapper:first-child {
+  grid-row: auto;
 }
 
 /* Draggable dividers */
@@ -62,6 +136,10 @@
   background: var(--border-strong);
 }
 
+.split-divider.dragging {
+  z-index: 60;
+}
+
 .split-divider.dragging::after {
   background: var(--accent);
 }
@@ -94,7 +172,7 @@
  * ------------------------------------------------------------------------ */
 .pane-wrapper {
   container: pane / size;
-  position: absolute;
+  position: relative;
   min-width: 0;
   min-height: 0;
   display: flex;
@@ -143,6 +221,69 @@
 .pane-wrapper.is-maximized {
   grid-column: 1 / -1 !important;
   grid-row: 1 / -1 !important;
+}
+
+.pane-wrapper.is-stage-dock:has(.stage-dock-switch-overlay:is(:hover, :focus-visible)) {
+  border-color: var(--accent);
+}
+
+.stage-dock-switch-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 16;
+  display: grid;
+  place-items: center;
+  padding-bottom: 28px;
+  cursor: pointer;
+  color: var(--hud-text);
+}
+
+.stage-dock-switch-overlay:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.stage-dock-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border: 1px solid var(--hud-border);
+  border-radius: var(--r-pill);
+  background: var(--hud-bg-solid);
+  font-size: 11px;
+  font-weight: 650;
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+
+.stage-dock-switch-overlay:is(:hover, :focus-visible) .stage-dock-pill {
+  opacity: 1;
+}
+
+.stage-dock-caption {
+  position: absolute;
+  inset: auto 0 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  padding: 4px 8px;
+  background: var(--hud-bg-solid);
+  font-size: 11px;
+}
+
+.stage-dock-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.stage-dock-audio {
+  display: inline-flex;
+  color: var(--hud-text-2);
 }
 
 /* ---------------------------------------------------------------------------
@@ -278,31 +419,6 @@
   border-color: rgba(255, 120, 140, 0.45);
 }
 
-/* Recording: active state pulses so it reads at a glance across the room. */
-.pane-btn.record-btn.is-recording {
-  color: #ffd9df;
-  background: rgba(255, 61, 94, 0.42);
-  border-color: rgba(255, 120, 140, 0.55);
-  font-variant-numeric: tabular-nums;
-  animation: pane-record-pulse 1.6s ease-in-out infinite;
-}
-
-@keyframes pane-record-pulse {
-  0%,
-  100% {
-    box-shadow: 0 0 0 0 rgba(255, 61, 94, 0.45);
-  }
-  50% {
-    box-shadow: 0 0 0 4px rgba(255, 61, 94, 0);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .pane-btn.record-btn.is-recording {
-    animation: none;
-  }
-}
-
 .pane-btn.mode-full,
 .pane-btn.login-hint {
   color: #ffe2a8;
@@ -409,6 +525,22 @@ select.pane-btn option {
 
 .pane-toolbar-left {
   min-width: 96px;
+}
+
+.pane-wrapper.is-stage-dock:not(.empty, .is-maximized) .pane-toolbar:not(.web-docked-bar) .pane-toolbar-left {
+  min-width: 0;
+}
+
+@container pane (max-width: 290px) {
+  .pane-wrapper.is-stage-dock:not(.empty, .is-maximized) .pane-toolbar:not(.web-docked-bar) {
+    gap: 2px;
+    padding-inline: 4px;
+  }
+
+  .pane-wrapper.is-stage-dock:not(.empty, .is-maximized) .pane-toolbar-left .pane-drag-handle > :not(svg),
+  .pane-wrapper.is-stage-dock:not(.empty, .is-maximized) .pane-toolbar-right > :not(.stage-dock-control) {
+    display: none;
+  }
 }
 
 /* Empty pane: toolbar sits on the canvas instead of video */
@@ -841,6 +973,55 @@ select.pane-btn option {
   background: #000;
 }
 
+@container pane (max-height: 230px) {
+  .pane-wrapper.is-stage-dock .pane-empty {
+    padding: 34px 8px 8px;
+  }
+
+  .pane-wrapper.is-stage-dock .pane-empty-card {
+    gap: 6px;
+  }
+
+  .pane-wrapper.is-stage-dock .pane-empty-card > :is(.pane-empty-icon, .pane-empty-sub) {
+    display: none;
+  }
+
+  .pane-wrapper.is-stage-dock .pane-empty-title {
+    font-size: 12px;
+  }
+
+  .pane-wrapper.is-stage-dock .pane-quick-form .primary-btn {
+    padding-inline: 8px;
+  }
+
+  .pane-wrapper.is-stage-dock .direct-status-wrap {
+    padding: 8px 8px 28px;
+  }
+
+  .pane-wrapper.is-stage-dock .direct-status-card {
+    max-height: 100%;
+    overflow: auto;
+    gap: 5px;
+    padding: 6px 8px;
+  }
+
+  .pane-wrapper.is-stage-dock .stream-loader-card {
+    gap: 8px;
+    padding: 6px 8px;
+  }
+
+  .pane-wrapper.is-stage-dock .stream-loader-orb {
+    width: 26px;
+    height: 26px;
+  }
+}
+
+@container pane (max-height: 120px) {
+  .pane-wrapper.is-stage-dock .pane-empty-card > .pane-empty-title {
+    display: none;
+  }
+}
+
 .pane-wrapper.is-web-pane {
   background: var(--bg-surface);
 }
@@ -876,7 +1057,7 @@ html[data-theme='dark'] .pane-webview.is-free-web {
   top: 0;
   left: 0;
   right: 0;
-  z-index: 15;
+  z-index: 20;
   flex-shrink: 0;
   width: 100%;
   min-width: 0;

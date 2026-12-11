@@ -361,6 +361,17 @@ button.danmaku-chat-row:focus-visible {
 /* ---------------------------------------------------------------------------
  * Bottom control scrim (YouTube/Twitch style, revealed on hover)
  * ------------------------------------------------------------------------ */
+.direct-player-root.is-compact-dock :is(
+  .direct-controls-bar, .danmaku-chat-panel, .sc-overlay-anchor,
+  .direct-dm-composer, .direct-hud-toast, .direct-playback-center
+) {
+  display: none;
+}
+
+.direct-player-root.is-compact-dock .danmaku-canvas-layer {
+  visibility: hidden;
+}
+
 .direct-controls-bar {
   position: absolute;
   left: 0;

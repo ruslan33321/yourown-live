@@ -33,7 +33,12 @@
   background: #000 !important;
 }
 
-.pane-wrapper.is-player-fullscreen .pane-toolbar {
+.app-shell.is-player-fullscreen .split-grid {
+  overflow: hidden !important;
+}
+
+.pane-wrapper.is-player-fullscreen .pane-toolbar,
+.pane-wrapper.is-player-fullscreen .stage-dock-switch-overlay {
   display: none !important;
 }
 

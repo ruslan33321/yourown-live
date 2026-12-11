@@ -250,13 +250,36 @@
 }
 
 /* Layout switcher with miniature split glyphs */
-.layout-group {
+.layout-group,
+.stage-dock-stepper {
   display: flex;
   align-items: center;
   gap: 2px;
   padding: 3px;
   border-radius: 10px;
   background: var(--bg-track);
+}
+
+.stage-dock-stepper {
+  flex-shrink: 0;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.stage-dock-stepper .layout-pill {
+  width: 24px;
+  font-size: 16px;
+}
+
+.stage-dock-stepper .layout-pill:hover:not(:disabled) {
+  background: var(--bg-surface);
+}
+
+.stage-dock-stepper .layout-pill:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 .layout-pill {
@@ -496,6 +519,8 @@ html[data-theme='dark'] .layout-pill.active {
 }
 
 .stage {
+  position: relative;
+  container-type: inline-size;
   flex: 1;
   min-width: 0;
   min-height: 0;

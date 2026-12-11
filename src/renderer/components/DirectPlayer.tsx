@@ -158,6 +158,7 @@ interface DirectPlayerProps {
   hlsUrl?: string;
   loaderType?: 'auto' | CastStreamLoaderType;
   tvMode?: boolean;
+  compactDock?: boolean;
   muted: boolean;
   volume?: number;
   volumeNormalize?: boolean;
@@ -228,6 +229,7 @@ export function DirectPlayer({
   hlsUrl,
   loaderType = 'auto',
   tvMode = false,
+  compactDock = false,
   muted,
   volume: controlledVolume = 1,
   volumeNormalize = false,
@@ -1467,7 +1469,7 @@ export function DirectPlayer({
   ]);
 
   useEffect(() => {
-    if (!isPriorityPane || isObscured || suspended) return;
+    if (compactDock || !isPriorityPane || isObscured || suspended) return;
     const onWindowKeyDown = (e: KeyboardEvent) => {
       if (e.code !== 'Space') return;
       if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
@@ -1496,7 +1498,7 @@ export function DirectPlayer({
     };
     window.addEventListener('keydown', onWindowKeyDown);
     return () => window.removeEventListener('keydown', onWindowKeyDown);
-  }, [isPriorityPane, isObscured, suspended, togglePlayPause]);
+  }, [compactDock, isPriorityPane, isObscured, suspended, togglePlayPause]);
 
   useEffect(() => {
     if (!dmPanelOpen) return;
@@ -1519,8 +1521,10 @@ export function DirectPlayer({
       ref={containerRef}
       className={`direct-player-root ${isPaused ? 'is-paused' : ''} ${isFullscreen ? 'is-fullscreen' : ''} ${
         isIdleHidden ? 'is-idle' : ''
-      } ${dmPanelOpen || composerOpen || scDrawerOpen ? 'dm-menu-open' : ''}`}
-      tabIndex={0}
+      } ${!compactDock && (dmPanelOpen || composerOpen || scDrawerOpen) ? 'dm-menu-open' : ''} ${
+        compactDock ? 'is-compact-dock' : ''
+      }`}
+      tabIndex={compactDock ? -1 : 0}
       onMouseEnter={() => {
         playerHoveredRef.current = true;
         const latest = latestBadgeTextRef.current;
@@ -1536,6 +1540,7 @@ export function DirectPlayer({
         if (isFullscreen) wakeControls();
       }}
       onWheel={(e) => {
+        if (compactDock) return;
         if (isFullscreen) wakeControls();
         const target = e.target as HTMLElement | null;
         if (target?.closest('.dm-style-popover, .danmaku-chat-panel')) return;
@@ -1544,6 +1549,7 @@ export function DirectPlayer({
         applyVolumeDelta(e.deltaY < 0 ? 0.05 : -0.05);
       }}
       onKeyDown={(e) => {
+        if (compactDock) return;
         const target = e.target as HTMLElement | null;
         const tag = target?.tagName?.toLowerCase();
         if (e.key === 'Escape' && composerOpen) {
@@ -1732,7 +1738,7 @@ export function DirectPlayer({
         streamKey={streamKey}
         enabled={danmakuEnabled && !suspended}
         paused={isPaused}
-        isObscured={isObscured}
+        isObscured={Boolean(isObscured || compactDock)}
         isPriorityPane={isPriorityPane}
         area={danmakuArea}
         opacity={danmakuOpacity}
@@ -1757,7 +1763,7 @@ export function DirectPlayer({
           streamKey={streamKey}
           enabled={danmakuEnabled && !suspended}
           showSuperChat={danmakuShowSuperChat}
-          isObscured={isObscured}
+          isObscured={Boolean(isObscured || compactDock)}
           blockKeywords={danmakuBlockKeywords}
           onDrawerOpenChange={setScDrawerOpen}
         />
@@ -2073,7 +2079,7 @@ export function DirectPlayer({
                   <SlidersHorizontal size={13} />
                 </button>
 
-                {dmPanelOpen && (
+                {dmPanelOpen && !compactDock && (
                   <DanmakuSettingsPopover
                     variant="player"
                     area={danmakuArea}

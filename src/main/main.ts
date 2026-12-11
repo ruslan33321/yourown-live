@@ -29,6 +29,7 @@ import {
   formatBossKeyShortcut,
   isAuthenticatedXiaohongshuWebSession,
   isLivePlatform,
+  isValidLayoutMode,
   isValidXiaohongshuRoomId,
   parseLiveInput,
   PLATFORMS,
@@ -38,6 +39,7 @@ import {
   sanitizeXiaohongshuLiveRoomUrl,
   suggestWebSiteName,
 } from '../shared/platforms';
+import { clampStageDockCount, clampStageRowRatio, resolveStageMainSlotIndex } from '../shared/stage-layout';
 import type {
   ActiveWatchPanePayload,
   AppSettings,
@@ -280,6 +282,13 @@ async function loadPersistedState(): Promise<PersistedState> {
     const raw = await fs.readFile(filePath, 'utf-8');
     const parsed = JSON.parse(raw) as Partial<PersistedState>;
     const defaults = createDefaultSettings();
+    const layout = isValidLayoutMode(parsed.settings?.layout) ? parsed.settings.layout : defaults.layout;
+    const stageDockCount = layout === 'stage' || parsed.settings?.stageDockCount !== undefined
+      ? clampStageDockCount(parsed.settings?.stageDockCount)
+      : undefined;
+    const stageMainSlotIndex = layout === 'stage' || parsed.settings?.stageMainSlotIndex !== undefined
+      ? resolveStageMainSlotIndex({ layout: 'stage', stageDockCount, stageMainSlotIndex: parsed.settings?.stageMainSlotIndex })
+      : undefined;
     const panes = Array.isArray(parsed.settings?.panes) && parsed.settings.panes.length === 4
       ? mergeLoadedPanes(parsed.settings.panes, defaults.panes)
       : defaults.panes;
@@ -288,6 +297,15 @@ async function loadPersistedState(): Promise<PersistedState> {
       settings: {
         ...defaults,
         ...parsed.settings,
+        layout,
+        stageDockCount,
+        stageMainSlotIndex,
+        ...(layout === 'stage' ? {
+          splitRatios: {
+            col: parsed.settings?.splitRatios?.col ?? 50,
+            row: clampStageRowRatio(parsed.settings?.splitRatios?.row),
+          },
+        } : {}),
         bossKeyShortcut: resolveBossKeyShortcut(parsed.settings?.bossKeyShortcut),
         panes,
       },
@@ -338,11 +356,15 @@ function writeAuthoritativeStateToDisk(authoritative: PersistedState): Promise<v
   return saveQueue;
 }
 
-async function savePersistedStateFromDesktop(incoming: PersistedState): Promise<number> {
+function acceptDesktopSnapshot(incoming: PersistedState) {
   if (!stateAuthority) {
     stateAuthority = new VersionedStateAuthority(incoming);
   }
-  const { state, revision } = stateAuthority.acceptDesktopSnapshot(incoming);
+  return stateAuthority.acceptDesktopSnapshot(incoming);
+}
+
+async function savePersistedStateFromDesktop(incoming: PersistedState): Promise<number> {
+  const { state, revision } = acceptDesktopSnapshot(incoming);
   await writeAuthoritativeStateToDisk(state);
   return revision;
 }
@@ -2516,11 +2538,19 @@ async function resolveShortLiveInput(
     }
     return castServer.getStatus();
   });
-  ipcMain.handle('livehub:cast-update-config', async (_event, patch: CastConfigPatch) => {
+  ipcMain.handle('livehub:cast-update-config', async (_event, patch: CastConfigPatch, desktopState?: PersistedState) => {
     if (!castServer) {
       throw new Error('Cast server not initialized');
     }
-    return castServer.updateConfig(patch || {});
+    if (!desktopState) return castServer.updateConfig(patch || {});
+
+    // 先更新权威窗格，再切换运行中的投屏目标，避免从交换前的槽位解析直播。
+    const { state } = acceptDesktopSnapshot(desktopState);
+    await Promise.all([
+      castServer.updateConfig({ ...patch, targetSlotIndex: state.settings.castTargetSlotIndex }),
+      writeAuthoritativeStateToDisk(state),
+    ]);
+    return castServer.getStatus();
   });
   ipcMain.handle('livehub:cast-refresh-remote-qr', () => {
     if (!castServer) {

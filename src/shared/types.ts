@@ -4,7 +4,7 @@ export type ChannelPlatform = PlatformId | 'web';
 
 export type WebUserAgentMode = 'desktop' | 'mobile';
 
-export type LayoutMode = '1x1' | '1x2' | '2x1' | '1+2' | '2x2';
+export type LayoutMode = '1x1' | '1x2' | '2x1' | '1+2' | '2x2' | 'stage';
 
 export type PaneViewMode = 'pure' | 'full';
 
@@ -89,6 +89,8 @@ export interface PaneSlot {
 
 export interface AppSettings {
   layout: LayoutMode;
+  stageDockCount?: number;
+  stageMainSlotIndex?: number;
   sidebarCollapsed: boolean;
   alwaysOnTop: boolean;
   globalMuted: boolean;
@@ -745,7 +747,7 @@ export interface LiveHubAPI {
   openExternalUrl: (url: string) => Promise<boolean>;
   openReleasePage: () => Promise<boolean>;
   getCastStatus: () => Promise<CastServerStatus>;
-  updateCastConfig: (patch: CastConfigPatch) => Promise<CastServerStatus>;
+  updateCastConfig: (patch: CastConfigPatch, desktopState?: PersistedState) => Promise<CastServerStatus>;
   refreshRemotePairingQr: () => Promise<CastServerStatus>;
   respondCastPairing: (requestId: string, approve: boolean) => Promise<CastServerStatus>;
   revokeCastDevice: (deviceId: string) => Promise<CastServerStatus>;
