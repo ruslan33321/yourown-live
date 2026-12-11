@@ -3021,6 +3021,13 @@ export const LivePane = memo(function LivePane({
               isFullscreen={isPlayerFullscreen}
               onToggleFullscreen={() => onToggleFullscreen(pane.slotIndex)}
               onFlvFallback={() => {
+                // Swapping quality mid-take changes the stream url underneath
+                // the recorder; the user picked the current quality, so keep
+                // it and say why the fallback did not happen.
+                if (recording.active) {
+                  showTempHint('录制中，已保持当前画质；停止录制后可自动切换兼容画质', 4000);
+                  return;
+                }
                 const fbId = directStream.flvFallbackQualityId;
                 if (fbId && streamOptions.qualities.some((q) => q.id === fbId)) {
                   fallbackQualityIdRef.current = fbId;

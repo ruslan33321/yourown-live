@@ -170,6 +170,27 @@ test('toPartFileName replaces the mp4 suffix with the marker', () => {
   );
 });
 
+test('automatic quality fallback is refused while recording', () => {
+  // The manual picker is already guarded, but the player can also downgrade on
+  // its own when hardware decoding fails. That path changes the stream url
+  // underneath a running take, so it must be refused the same way.
+  const src = require('node:fs').readFileSync(
+    'src/renderer/components/LivePane.tsx',
+    'utf8'
+  );
+
+  const fallback = src.slice(src.indexOf('onFlvFallback={() => {'));
+  const block = fallback.slice(0, fallback.indexOf('onAutoReconnect'));
+  assert.ok(
+    /if \(recording\.active\)/.test(block),
+    'onFlvFallback must bail out while recording'
+  );
+  assert.ok(
+    /录制中/.test(block),
+    'the bail-out must tell the user why the fallback did not happen'
+  );
+});
+
 test('SplitGrid forwards the recording settings to every pane', () => {
   // These props are optional, so dropping them compiles fine and the feature
   // silently stops working: quality pinning and the disk threshold both went

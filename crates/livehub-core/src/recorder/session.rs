@@ -782,6 +782,90 @@ mod tests {
         assert_eq!(backoff_ms(9), 5000);
     }
 
+    /// Serves a valid FLV body, then drops the connection mid-stream on the
+    /// first request so the client has to reconnect.
+    fn spawn_flaky_flv_server(body: Vec<u8>, drop_first: bool) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = hits.clone();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let n = counter.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: video/x-flv\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                if drop_first && n == 0 {
+                    // Send a prefix, then close early to force a reconnect.
+                    let _ = stream.write_all(&body[..body.len() / 2]);
+                    let _ = stream.flush();
+                    drop(stream);
+                    continue;
+                }
+                let _ = stream.write_all(&body);
+                let _ = stream.flush();
+            }
+        });
+        (format!("http://{}/live.flv", addr), hits)
+    }
+
+    #[tokio::test]
+    async fn reconnect_after_a_dropped_connection_keeps_the_recording() {
+        let dir = tmp_dir("net-reconnect");
+        let o = opts("net.mp4", &dir);
+        let body = flv_with_timed_tags(&{
+            let mut t = vec![(9u8, 500i64, avc_config_body())];
+            for i in 0..80 {
+                t.push((9, 1000 + i * 33, video_body()));
+            }
+            t
+        });
+        let (url, hits) = spawn_flaky_flv_server(body, true);
+        let mut net_opts = opts("net.mp4", &dir);
+        net_opts.url = url;
+
+        let mut engine = RecordingEngine::new(&net_opts);
+        let cancelled = std::sync::atomic::AtomicBool::new(false);
+        // Cancel once the reconnect has happened: the server keeps streaming, so
+        // without a stop the client would sit in the read loop forever.
+        let cancel_flag = std::sync::Arc::new(cancelled);
+        let watcher = {
+            let hits = hits.clone();
+            let flag = cancel_flag.clone();
+            std::thread::spawn(move || {
+                for _ in 0..200 {
+                    if hits.load(std::sync::atomic::Ordering::SeqCst) >= 2 {
+                        std::thread::sleep(std::time::Duration::from_millis(700));
+                        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+            })
+        };
+        let finished = stream_into(&mut engine, &net_opts, &cancel_flag).await.unwrap();
+        let _ = watcher.join();
+        let hits_now = hits.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(hits_now >= 2, "client should have reconnected at least once");
+        assert!(finished, "a cancelled recording reports a clean finish");
+        assert!(
+            hits.load(std::sync::atomic::Ordering::SeqCst) >= 2,
+            "client should have reconnected at least once"
+        );
+
+        let result = engine.finish().unwrap();
+        assert!(result.bytes > 0, "a reconnected take must still produce a file");
+    }
+
     #[test]
     fn reconnect_attempts_capped_at_three() {
         assert_eq!(MAX_RECONNECT_ATTEMPTS, 3);
