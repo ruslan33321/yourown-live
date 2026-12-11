@@ -762,7 +762,14 @@ mod tests {
     }
 
     fn tmp_dir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("livehub-sess-{}-{}", name, std::process::id()));
+        // Unique per test run. Tests never delete, so a fixed name would let an
+        // earlier run's output make a later one fail (the recorder refuses to
+        // overwrite an existing file) or pass for the wrong reason.
+        let d = std::env::temp_dir().join(format!(
+            "livehub-test-{}-{}",
+            name,
+            std::process::id()
+        ));
         std::fs::create_dir_all(&d).unwrap();
         d
     }

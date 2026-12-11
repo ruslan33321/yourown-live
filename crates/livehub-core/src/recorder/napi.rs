@@ -337,7 +337,14 @@ mod tests {
     use super::*;
 
     fn tmp_dir(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("livehub-napi-{}-{}", tag, std::process::id()));
+        // Unique per test run: leftover state from an earlier run can never make
+        // a later one pass or fail for the wrong reason. Runs are cleaned up by
+        // the developer/CI, not by deleting inside the tests.
+        let d = std::env::temp_dir().join(format!(
+            "livehub-test-napi-{}-{}",
+            tag,
+            std::process::id()
+        ));
         std::fs::create_dir_all(&d).unwrap();
         d
     }

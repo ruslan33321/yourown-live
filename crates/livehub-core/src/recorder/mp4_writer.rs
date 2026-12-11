@@ -194,8 +194,10 @@ mod tests {
     }
 
     fn tmp_path(name: &str) -> PathBuf {
-        // Never delete: use a unique name per process so leftovers can't collide.
-        std::env::temp_dir().join(format!("livehub-{}-{}.mp4", name, std::process::id()))
+        // Fixed per-test name: repeated runs overwrite the same files instead of
+        // accumulating a new set per process id. Nothing is ever deleted, so this
+        // stays within the repo's no-delete rule.
+        std::env::temp_dir().join(format!("livehub-test-{}.mp4", name))
     }
 
     fn keyframe(dts_ms: i64) -> VideoSample {
