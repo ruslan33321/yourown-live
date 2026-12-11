@@ -6,7 +6,8 @@
  *   1. refuse to run on a dirty tree (nothing is lost, nothing is half-merged)
  *   2. fetch upstream, retrying on the network failures this fork hits often
  *   3. fast-forward `main` to upstream/main and push it to origin
- *   4. merge `main` into the development branch
+ *      (`main` always equals upstream: never commit to it directly)
+ *   4. merge `main` into the development branch, where conflicts are resolved
  *   5. run the test suites and push the development branch to origin
  *
  * Usage:
@@ -95,15 +96,22 @@ if (!apply) {
 say('3/5', 'syncing main with upstream');
 try {
   git(['checkout', 'main']);
-  const canFF = git(['merge-base', '--is-ancestor', 'main', 'upstream/main'], { allowFail: true }) !== null;
-  if (canFF) {
-    git(['merge', '--ff-only', 'upstream/main']);
-    console.log('  main fast-forwarded to upstream');
-  } else {
-    // Local commits on main (e.g. the security fix) keep this a real merge.
-    git(['merge', 'upstream/main', '--no-edit']);
-    console.log('  main merged with upstream (local commits preserved)');
+  const mainOnUpstream = git(['merge-base', '--is-ancestor', 'main', 'upstream/main'], {
+    allowFail: true,
+  });
+  if (mainOnUpstream === null) {
+    // main carries commits of its own. Rather than merging (which buries the
+    // divergence in merge commits), stop and let a human decide: main is meant
+    // to be a mirror of upstream so that conflict resolution happens once, in
+    // the development branch.
+    console.error('\nmain has commits that are not in upstream.');
+    console.error('main is meant to mirror upstream. Move that work onto the dev branch, then:');
+    console.error('  git checkout main && git reset --hard upstream/main');
+    console.error('  git push origin main --force-with-lease');
+    process.exit(3);
   }
+  git(['merge', '--ff-only', 'upstream/main']);
+  console.log('  main fast-forwarded to upstream');
   git(['push', 'origin', 'main']);
   console.log('  pushed origin/main');
 } finally {
@@ -122,6 +130,7 @@ Merge conflict in ${DEV_BRANCH}. Resolve it, then re-run with --apply --skip-tes
 }
 const devDelta = counts(DEV_BRANCH, 'main');
 console.log(`  ${DEV_BRANCH} is now ${devDelta.ahead} ahead of main`);
+console.log('  (conflicts, if any, belong here — main stays a clean mirror of upstream)');
 
 // --- 5. verify and publish -------------------------------------------------
 if (!skipTests) {
