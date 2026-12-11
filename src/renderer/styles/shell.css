@@ -417,6 +417,61 @@ html[data-theme='dark'] .layout-pill.active {
     transform var(--dur-slow) var(--spring);
 }
 
+/*
+ * Bottom-left hotzone that brings a collapsed sidebar back.
+ *
+ * The wrapper owns the pointer target and is invisible; the button inside is
+ * revealed when the pointer enters that corner region. Nothing is painted over
+ * the video until the user reaches for it.
+ */
+.sidebar-hotzone-region {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 132px;
+  height: 96px;
+  z-index: 60;
+}
+
+.sidebar-hotzone {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 9px;
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--hud-text, #e8e8ee);
+  background: rgba(24, 24, 28, 0.74);
+  border: 1px solid var(--hud-border, rgba(255, 255, 255, 0.16));
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  opacity: 0;
+  transform: translateY(4px);
+  pointer-events: none;
+  transition:
+    opacity 140ms ease,
+    transform 140ms ease;
+}
+
+.sidebar-hotzone-region:hover .sidebar-hotzone,
+.sidebar-hotzone-region:focus-within .sidebar-hotzone {
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-hotzone {
+    transition: none;
+  }
+}
+
 .sidebar-shell.collapsed {
   width: 0;
   opacity: 0;

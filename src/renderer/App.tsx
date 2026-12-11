@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ShieldCheck, Tv } from 'lucide-react';
+import { PanelLeftOpen, ShieldCheck, Tv } from 'lucide-react';
 import { applyCastRemoteCommandToSettings } from '../shared/cast-command';
 import { ensurePaneUids } from '../shared/pane-identity';
 import {
@@ -702,6 +702,24 @@ export function App() {
     },
     [settings.panes]
   );
+
+  const handleUpdateSidebarShortcut = useCallback(
+    async (accelerator: string): Promise<{ ok: boolean; error?: string }> => {
+      const res = await window.livehub.setSidebarShortcut(accelerator);
+      if (res.ok) {
+        setSettings((prev) => ({ ...prev, sidebarShortcut: accelerator || undefined }));
+      }
+      return res;
+    },
+    []
+  );
+
+  // Global shortcut registered in the main process toggles the sidebar here.
+  useEffect(() => {
+    return window.livehub.onToggleSidebarShortcut(() => {
+      setSettings((prev) => ({ ...prev, sidebarCollapsed: !prev.sidebarCollapsed }));
+    });
+  }, []);
 
   // Crash recovery runs in the main process at startup; announce it once the
   // renderer mounts so the user knows a take was salvaged.
@@ -1751,6 +1769,26 @@ export function App() {
         </div>
       )}
 
+      {/*
+        A collapsed sidebar leaves no visible affordance to bring it back, and
+        the top-left toggle is easy to miss while watching. This hotzone sits in
+        the video area's bottom-left corner, invisible until hovered.
+      */}
+      {settings.sidebarCollapsed && (
+        <div className="sidebar-hotzone-region">
+          <button
+            type="button"
+            className="sidebar-hotzone"
+            onClick={() => setSettings((prev) => ({ ...prev, sidebarCollapsed: false }))}
+            title="展开主播管理栏"
+            aria-label="展开主播管理栏"
+          >
+            <PanelLeftOpen size={16} />
+            <span>主播栏</span>
+          </button>
+        </div>
+      )}
+
       <TopBar
         settings={settings}
         authStatus={authStatus}
@@ -1948,6 +1986,8 @@ export function App() {
           }}
           onClose={() => setLoginModalOpen(false)}
           onUpdateBossKey={handleUpdateBossKey}
+          sidebarShortcut={settings.sidebarShortcut}
+          onUpdateSidebarShortcut={handleUpdateSidebarShortcut}
           onRefreshAuth={handleRefreshAuth}
           onClearPlatformCookies={handleClearPlatformCookies}
           onReloadAllPanes={handleReloadAllPanes}

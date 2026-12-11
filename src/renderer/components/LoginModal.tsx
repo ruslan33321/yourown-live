@@ -31,6 +31,7 @@ import { probeCodecCapabilities } from '../codec-probe';
 
 interface LoginModalProps {
   bossKeyShortcut: string;
+  sidebarShortcut?: string;
   authStatus: AuthStatusMap;
   channels: Channel[];
   customGroups: string[];
@@ -40,6 +41,7 @@ interface LoginModalProps {
   onOpenUpdateModal: () => void;
   onClose: () => void;
   onUpdateBossKey: (shortcut: string) => Promise<{ ok: boolean; error?: string }>;
+  onUpdateSidebarShortcut: (shortcut: string) => Promise<{ ok: boolean; error?: string }>;
   onRefreshAuth: () => Promise<void>;
   onClearPlatformCookies: (platform: PlatformId) => Promise<void>;
   onReloadAllPanes: () => void;
@@ -56,6 +58,8 @@ function formatTime(ts: number): string {
 
 export function LoginModal({
   bossKeyShortcut,
+  sidebarShortcut,
+  onUpdateSidebarShortcut,
   authStatus,
   channels,
   customGroups,
@@ -74,11 +78,18 @@ export function LoginModal({
   const shortcutLabel = formatBossKeyShortcut(bossKeyShortcut, platform);
   const [activeTab, setActiveTab] = useState<ModalTab>('auth');
   const [shortcutInput, setShortcutInput] = useState(shortcutLabel);
+  const [sidebarShortcutInput, setSidebarShortcutInput] = useState(
+    sidebarShortcut ?? ''
+  );
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   useEffect(() => {
     setShortcutInput(shortcutLabel);
   }, [shortcutLabel]);
+
+  useEffect(() => {
+    setSidebarShortcutInput(sidebarShortcut ?? '');
+  }, [sidebarShortcut]);
   const [logs, setLogs] = useState<DiagnosticLogEntry[]>([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [appInfo, setAppInfo] = useState<{
@@ -128,6 +139,18 @@ export function LoginModal({
       const label = formatBossKeyShortcut(accelerator, platform);
       setShortcutInput(label);
       setStatusMsg(label ? `老板键已更新为 ${label}` : '老板键快捷键已禁用');
+    } else {
+      setStatusMsg(res.error || '更新失败');
+    }
+  };
+
+  const handleSaveSidebarShortcut = async () => {
+    const trimmed = sidebarShortcutInput.trim();
+    const accelerator =
+      platform === 'darwin' ? trimmed.replace(/\bOption(?=\s*\+)/gi, 'Alt') : trimmed;
+    const res = await onUpdateSidebarShortcut(accelerator);
+    if (res.ok) {
+      setStatusMsg(accelerator ? `主播栏快捷键已更新为 ${accelerator}` : '主播栏快捷键已禁用');
     } else {
       setStatusMsg(res.error || '更新失败');
     }
@@ -326,6 +349,21 @@ export function LoginModal({
                 placeholder={`留空禁用，例如 ${formatBossKeyShortcut(DEFAULT_BOSS_KEY_SHORTCUT, platform)} 或 Ctrl+Shift+H`}
               />
               <button className="primary-btn" onClick={() => void handleSaveShortcut()}>
+                应用
+              </button>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span style={{ fontSize: 12, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+                主播栏快捷键：
+              </span>
+              <input
+                className="text-input"
+                value={sidebarShortcutInput}
+                onChange={(e) => setSidebarShortcutInput(e.target.value)}
+                placeholder="留空禁用，例如 Ctrl+B"
+              />
+              <button className="primary-btn" onClick={() => void handleSaveSidebarShortcut()}>
                 应用
               </button>
             </div>

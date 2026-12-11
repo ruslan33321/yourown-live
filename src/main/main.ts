@@ -123,6 +123,9 @@ let cachedRecordDir: string | undefined;
 
 /** Recordings recovered at startup, surfaced to the renderer once. */
 let pendingRecordingRecovery: PendingRecording[] = [];
+
+/** Currently registered sidebar-toggle accelerator ('' when disabled). */
+let currentSidebarShortcut = '';
 const isMac = process.platform === 'darwin';
 const DEFAULT_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36 Edg/136.0.0.0';
@@ -1238,6 +1241,43 @@ function toggleBossMode(): boolean {
   return true;
 }
 
+/**
+ * Registers the global shortcut that toggles the channel sidebar.
+ *
+ * Unlike the boss key this must NOT call `globalShortcut.unregisterAll()`: the
+ * boss key owns its own registration, and wiping every accelerator here would
+ * silently disable it.
+ */
+function registerSidebarShortcut(shortcut: string): { ok: boolean; error?: string } {
+  try {
+    if (currentSidebarShortcut) {
+      globalShortcut.unregister(currentSidebarShortcut);
+      currentSidebarShortcut = '';
+    }
+
+    const trimmed = shortcut.trim();
+    if (!trimmed) {
+      updateTrayMenu();
+      return { ok: true };
+    }
+
+    const success = globalShortcut.register(trimmed, () => {
+      mainWindow?.webContents.send('livehub:toggle-sidebar');
+    });
+    if (!success) {
+      return { ok: false, error: `快捷键 ${trimmed} 注册失败，可能被其他软件占用` };
+    }
+    currentSidebarShortcut = trimmed;
+    updateTrayMenu();
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : '快捷键格式无效',
+    };
+  }
+}
+
 function registerBossShortcut(shortcut: string): { ok: boolean; error?: string } {
   try {
     globalShortcut.unregisterAll();
@@ -1856,6 +1896,10 @@ app.whenReady().then(async () => {
   if (isQuitting) return;
   currentBossShortcut = resolveBossKeyShortcut(initialState.settings.bossKeyShortcut);
   registerBossShortcut(currentBossShortcut);
+
+  if (initialState.settings.sidebarShortcut) {
+    registerSidebarShortcut(initialState.settings.sidebarShortcut);
+  }
 
   castServer = new CastServer({
     distDir: path.join(__dirname, '../../dist'),
@@ -2595,6 +2639,10 @@ async function resolveShortLiveInput(
       return false;
     }
   });
+
+  ipcMain.handle('livehub:set-sidebar-shortcut', (_event, shortcut: string) =>
+    registerSidebarShortcut(shortcut)
+  );
 
   ipcMain.handle('livehub:recorder-choose-dir', async () => {
     const options = {

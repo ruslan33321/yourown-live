@@ -112,6 +112,8 @@ export interface AppSettings {
   splitRatios?: SplitRatios;
   windowBounds?: WindowBounds;
   bossKeyShortcut: string;
+  /** Accelerator that toggles the channel sidebar; empty disables it. */
+  sidebarShortcut?: string;
   castBindAddress?: string;
   castPort?: number;
   castTargetSlotIndex?: number;
@@ -661,6 +663,8 @@ export interface LiveHubAPI {
   openRecordingDir: () => Promise<boolean>;
   /** Opens a folder picker; resolves to null when the user cancels. */
   chooseRecordingDir: () => Promise<string | null>;
+  setSidebarShortcut: (shortcut: string) => Promise<{ ok: boolean; error?: string }>;
+  onToggleSidebarShortcut: (listener: () => void) => () => void;
   recoverPendingRecordings: () => Promise<PendingRecording[]>;
   getRecordDirUsage: () => Promise<RecordDirUsage>;
   loadState: () => Promise<PersistedState>;

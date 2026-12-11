@@ -199,6 +199,42 @@ test('recording directory can be chosen from settings', () => {
   assert.ok(main.includes('showOpenDialog'), 'picker must use the native dialog');
 });
 
+test('a bottom-left hotzone expands the collapsed sidebar', () => {
+  const css = require('node:fs').readFileSync('src/renderer/styles/shell.css', 'utf8');
+  assert.ok(css.includes('.sidebar-hotzone-region'), 'missing hotzone hit area');
+  // Hidden by default, revealed when the pointer enters the corner region.
+  assert.ok(/.sidebar-hotzone\s*\{[^}]*opacity:\s*0/.test(css), 'hotzone should start hidden');
+  // The hover rule may be part of a selector list (with :focus-within).
+  assert.ok(
+    /\.sidebar-hotzone-region:hover \.sidebar-hotzone[^{]*\{[^}]*opacity:\s*1/.test(css),
+    'hotzone should fade in when hovering its region'
+  );
+  // While hidden it must not swallow clicks meant for the video.
+  assert.ok(
+    /\.sidebar-hotzone\s*\{[^}]*pointer-events:\s*none/.test(css),
+    'hidden hotzone must not capture pointer events'
+  );
+
+  const app = require('node:fs').readFileSync('src/renderer/App.tsx', 'utf8');
+  assert.ok(app.includes('sidebar-hotzone-region'), 'App must render the hotzone');
+  assert.ok(
+    /settings\.sidebarCollapsed && /.test(app),
+    'hotzone should only render while the sidebar is collapsed'
+  );
+});
+
+test('sidebar toggle has a configurable shortcut', () => {
+  const main = require('node:fs').readFileSync('src/main/main.ts', 'utf8');
+  assert.ok(main.includes('livehub:set-sidebar-shortcut'), 'missing shortcut IPC');
+  assert.ok(
+    /sidebarShortcut/.test(main),
+    'main.ts should track the sidebar shortcut like the boss key'
+  );
+
+  const types = require('node:fs').readFileSync('src/shared/types.ts', 'utf8');
+  assert.ok(types.includes('sidebarShortcut?'), 'AppSettings should carry sidebarShortcut');
+});
+
 test('shared module must not import node builtins', () => {
   const src = require('node:fs').readFileSync('src/shared/recorder.ts', 'utf8');
   assert.ok(!/from 'node:/.test(src), 'shared/recorder.ts must stay renderer-safe');
