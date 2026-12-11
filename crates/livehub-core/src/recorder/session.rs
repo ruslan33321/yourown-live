@@ -393,7 +393,6 @@ impl RecordingEngine {
             }
 
             if let Some(video) = &demuxed.video {
-                let is_config_only = video.data.is_empty() && tag.body.len() > 5;
                 if self.writer.is_none() {
                     if !self.video_config_seen {
                         // First video tag carries the parameter sets.
@@ -424,7 +423,6 @@ impl RecordingEngine {
                         )?;
                         self.writer = Some(writer);
                     }
-                    let _ = is_config_only;
                     continue;
                 }
 
@@ -502,14 +500,187 @@ impl RecordingEngine {
     }
 }
 
-/// Reads basic width/height out of an H.264 SPS (subset) or falls back.
+/// Bit reader over an RBSP, enough for the SPS fields up to the crop window.
+struct BitReader<'a> {
+    data: &'a [u8],
+    bit: usize,
+}
+
+impl<'a> BitReader<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data, bit: 0 }
+    }
+
+    fn read_bit(&mut self) -> Option<u32> {
+        let byte = *self.data.get(self.bit / 8)?;
+        let value = (byte >> (7 - (self.bit % 8))) & 1;
+        self.bit += 1;
+        Some(u32::from(value))
+    }
+
+    fn read_bits(&mut self, count: u32) -> Option<u32> {
+        let mut value = 0u32;
+        for _ in 0..count {
+            value = (value << 1) | self.read_bit()?;
+        }
+        Some(value)
+    }
+
+    /// Unsigned Exp-Golomb (ue(v)): leading zero count, then that many bits.
+    fn read_ue(&mut self) -> Option<u32> {
+        let mut zeros = 0u32;
+        while self.read_bit()? == 0 {
+            zeros += 1;
+            if zeros > 31 {
+                return None;
+            }
+        }
+        if zeros == 0 {
+            return Some(0);
+        }
+        let rest = self.read_bits(zeros)?;
+        Some((1u32 << zeros) - 1 + rest)
+    }
+
+    /// Signed Exp-Golomb (se(v)).
+    fn read_se(&mut self) -> Option<i32> {
+        let code = self.read_ue()?;
+        let magnitude = ((code + 1) / 2) as i32;
+        Some(if code % 2 == 0 { -magnitude } else { magnitude })
+    }
+}
+
+/// Removes emulation-prevention bytes (00 00 03 -> 00 00) from an RBSP payload.
+fn strip_emulation_prevention(nal: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(nal.len());
+    let mut zeros = 0;
+    for &byte in nal {
+        if zeros >= 2 && byte == 0x03 {
+            zeros = 0;
+            continue;
+        }
+        zeros = if byte == 0 { zeros + 1 } else { 0 };
+        out.push(byte);
+    }
+    out
+}
+
+/// Skips `scaling_list` entries when the SPS flags say they are present.
+fn skip_scaling_list(reader: &mut BitReader<'_>, size: usize) -> Option<()> {
+    let mut last: i32 = 8;
+    let mut next: i32 = 8;
+    for _ in 0..size {
+        if next != 0 {
+            let delta = reader.read_se()?;
+            next = (last + delta + 256) % 256;
+        }
+        if next != 0 {
+            last = next;
+        }
+    }
+    Some(())
+}
+
+/// Reads the coded picture size out of an H.264 SPS, or None when the stream
+/// uses HEVC or the bytes cannot be understood.
+///
+/// Players size the window from these numbers, so a guessed value stretches or
+/// letterboxes the recording even though decoding itself succeeds.
 fn parse_dimensions(sps: &[u8], is_hevc: bool) -> Option<(u32, u32)> {
     if is_hevc || sps.len() < 4 {
         return None;
     }
-    // Baseline-ish exp-Golomb parsing is involved; use a safe default here and
-    // let the muxer accept whatever real dimensions arrive from the platform.
-    None
+
+    // The caller passes the NAL as stored in the bitstream, starting with the
+    // one-byte NAL header (nal_unit_type 7 for an SPS); profile_idc follows it.
+    let payload = if sps[0] & 0x1f == 7 { &sps[1..] } else { sps };
+    let rbsp = strip_emulation_prevention(payload);
+    let mut reader = BitReader::new(&rbsp);
+
+    let profile_idc = reader.read_bits(8)?;
+    let _constraint_flags = reader.read_bits(8)?;
+    let _level_idc = reader.read_bits(8)?;
+    let _seq_parameter_set_id = reader.read_ue()?;
+
+    let mut chroma_format_idc = 1u32;
+    let high_profiles: [u32; 13] = [100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135];
+    if high_profiles.contains(&profile_idc) {
+        chroma_format_idc = reader.read_ue()?;
+        if chroma_format_idc == 3 {
+            let _separate_colour_plane_flag = reader.read_bit()?;
+        }
+        let _bit_depth_luma_minus8 = reader.read_ue()?;
+        let _bit_depth_chroma_minus8 = reader.read_ue()?;
+        let _qpprime_y_zero_transform_bypass_flag = reader.read_bit()?;
+        let seq_scaling_matrix_present_flag = reader.read_bit()?;
+        if seq_scaling_matrix_present_flag == 1 {
+            let lists = if chroma_format_idc == 3 { 12 } else { 8 };
+            for index in 0..lists {
+                let present = reader.read_bit()?;
+                if present == 1 {
+                    skip_scaling_list(&mut reader, if index < 6 { 16 } else { 64 })?;
+                }
+            }
+        }
+    }
+
+    let _log2_max_frame_num_minus4 = reader.read_ue()?;
+    let pic_order_cnt_type = reader.read_ue()?;
+    if pic_order_cnt_type == 0 {
+        let _log2_max_pic_order_cnt_lsb_minus4 = reader.read_ue()?;
+    } else if pic_order_cnt_type == 1 {
+        let _delta_pic_order_always_zero_flag = reader.read_bit()?;
+        let _offset_for_non_ref_pic = reader.read_se()?;
+        let _offset_for_top_to_bottom_field = reader.read_se()?;
+        let count = reader.read_ue()?;
+        if count > 255 {
+            return None;
+        }
+        for _ in 0..count {
+            let _offset_for_ref_frame = reader.read_se()?;
+        }
+    }
+
+    let _max_num_ref_frames = reader.read_ue()?;
+    let _gaps_in_frame_num_value_allowed_flag = reader.read_bit()?;
+
+    let pic_width_in_mbs_minus1 = reader.read_ue()?;
+    let pic_height_in_map_units_minus1 = reader.read_ue()?;
+    let frame_mbs_only_flag = reader.read_bit()?;
+    if frame_mbs_only_flag == 0 {
+        let _mb_adaptive_frame_field_flag = reader.read_bit()?;
+    }
+    let _direct_8x8_inference_flag = reader.read_bit()?;
+
+    let mut width = (pic_width_in_mbs_minus1 + 1) * 16;
+    // Field-coded pictures halve the vertical unit count.
+    let mut height = (pic_height_in_map_units_minus1 + 1) * 16 * (2 - frame_mbs_only_flag);
+
+    let frame_cropping_flag = reader.read_bit()?;
+    if frame_cropping_flag == 1 {
+        let left = reader.read_ue()?;
+        let right = reader.read_ue()?;
+        let top = reader.read_ue()?;
+        let bottom = reader.read_ue()?;
+
+        // Crop units are in chroma samples; 4:2:0 halves both, 4:2:2 halves
+        // horizontally only, and monochrome has no chroma subsampling.
+        let (sub_width_c, sub_height_c) = match chroma_format_idc {
+            0 => (1, 1),
+            1 => (2, 2),
+            2 => (2, 1),
+            _ => (1, 1),
+        };
+        let crop_unit_x = sub_width_c;
+        let crop_unit_y = sub_height_c * (2 - frame_mbs_only_flag);
+        width = width.saturating_sub((left + right) * crop_unit_x);
+        height = height.saturating_sub((top + bottom) * crop_unit_y);
+    }
+
+    if width == 0 || height == 0 {
+        return None;
+    }
+    Some((width, height))
 }
 
 /// Convenience: record a complete FLV byte buffer to `opts.final_path()`.
@@ -864,6 +1035,32 @@ mod tests {
 
         let result = engine.finish().unwrap();
         assert!(result.bytes > 0, "a reconnected take must still produce a file");
+    }
+
+    #[test]
+    fn sps_dimensions_are_read_from_the_real_parameter_set() {
+        // A real High-profile SPS from a 960x544 encode (captured with ffmpeg,
+        // so the bytes are known-good rather than hand-assembled). Declaring
+        // 1920x1080 instead makes players letterbox or crop the picture.
+        let sps: [u8; 26] = [
+            0x67, 0x64, 0x00, 0x1f, 0xac, 0xd9, 0x40, 0xf0, 0x11, 0x6c, 0x04, 0x40, 0x00, 0x00,
+            0x03, 0x00, 0x40, 0x00, 0x00, 0x0c, 0x83, 0xc6, 0x0c, 0x65, 0x80, 0x00,
+        ];
+        let dims = parse_dimensions(&sps, false);
+        assert_eq!(dims, Some((960, 544)), "expected the SPS's own dimensions");
+
+        // A second, differently sized stream proves the numbers come from the
+        // bytes rather than from a constant (640x360, Main profile).
+        let sps360: [u8; 20] = [
+            0x67, 0x4d, 0x40, 0x1e, 0xec, 0xa0, 0x50, 0x17, 0xfc, 0xb8, 0x08, 0x80, 0x00, 0x00,
+            0x03, 0x00, 0x80, 0x00, 0x00, 0x19,
+        ];
+        assert_eq!(parse_dimensions(&sps360, false), Some((640, 360)));
+
+        // Anything shorter than a usable SPS must not panic.
+        assert_eq!(parse_dimensions(&[0x67, 0x42], false), None);
+        // HEVC carries its geometry elsewhere; no claim is better than a guess.
+        assert_eq!(parse_dimensions(&sps, true), None);
     }
 
     #[test]

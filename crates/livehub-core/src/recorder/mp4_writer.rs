@@ -7,7 +7,7 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::path::Path;
 
-use muxide::api::{AudioCodec, VideoCodec};
+use muxide::api::AudioCodec;
 use muxide::fragmented::{FragmentAudioConfig, FragmentConfig, FragmentedMuxer};
 
 use crate::recorder::flv_demux::VideoSample;
@@ -68,13 +68,8 @@ impl Mp4Writer {
             vp9_config: None,
         };
 
-        let codec = if config.vps.is_some() {
-            VideoCodec::H265
-        } else {
-            VideoCodec::H264
-        };
-        let _ = codec; // codec identity is implied by the parameter sets we pass
-
+        // The muxer infers H.264 vs H.265 from the parameter sets themselves,
+        // so no separate codec value is needed here.
         let mut muxer = match &audio {
             Some(a) => FragmentedMuxer::new_with_audio(
                 config,
