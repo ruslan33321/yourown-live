@@ -1,7 +1,8 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { detectPlatformFromUrl, isLivePlatform } from '../../shared/platforms';
 import { DEFAULT_STAGE_ROW_RATIO, clampStageRowRatio, getVisibleSlotCount } from '../../shared/stage-layout';
+import { RECORD_QUALITY_FOLLOW, RECORD_SETTING_DEFAULTS } from '../../shared/recorder-settings';
 import type {
   AppSettings,
   AuthStatusMap,
@@ -167,6 +168,18 @@ export function SplitGrid({
   const visibleCount = getVisibleSlotCount(settings);
   const dockCount = visibleCount - 1;
   const visiblePanes = settings.panes.slice(0, visibleCount);
+
+  // Built once and required by LivePane, so neither field can go missing
+  // without a compile error. Defaults live here, next to the settings they
+  // come from.
+  const recordSettings = useMemo(
+    () => ({
+      qualityMode: settings.recordQualityMode ?? RECORD_QUALITY_FOLLOW,
+      diskWarnGb:
+        settings.recordDiskWarnGb ?? RECORD_SETTING_DEFAULTS.recordDiskWarnGb,
+    }),
+    [settings.recordQualityMode, settings.recordDiskWarnGb]
+  );
   const effectiveMaxSlot =
     maximizedSlotIndex !== null && maximizedSlotIndex < visibleCount ? maximizedSlotIndex : null;
   const canMaximize = visibleCount > 1;
@@ -358,6 +371,7 @@ export function SplitGrid({
               // stream. See the pane-swap webview fix.
               key={pane.uid}
               pane={pane}
+              recordSettings={recordSettings}
               stageRole={stageRole}
               stageDockColumn={stageRole === 'dock' ? stageDockOrder.indexOf(pane.slotIndex) + 1 : undefined}
               onPromoteStageMain={onPromoteStageMain}

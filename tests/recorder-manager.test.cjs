@@ -170,6 +170,59 @@ test('toPartFileName replaces the mp4 suffix with the marker', () => {
   );
 });
 
+test('SplitGrid forwards the recording settings to every pane', () => {
+  // These props are optional, so dropping them compiles fine and the feature
+  // silently stops working: quality pinning and the disk threshold both went
+  // missing for a whole release that way.
+  const src = require('node:fs').readFileSync(
+    'src/renderer/components/SplitGrid.tsx',
+    'utf8'
+  );
+  assert.ok(
+    /recordSettings=\{recordSettings\}/.test(src),
+    'SplitGrid must pass recordSettings down to LivePane'
+  );
+  // Both fields are built in one place, so neither can be dropped on its own.
+  assert.ok(
+    /qualityMode: settings\.recordQualityMode/.test(src) &&
+      /diskWarnGb:[\s\S]{0,80}settings\.recordDiskWarnGb/.test(src),
+    'recordSettings must carry both the quality mode and the disk threshold'
+  );
+
+  // LivePane must treat it as required: an optional prop is how the fields
+  // went missing during an upstream merge without a typecheck failure.
+  const livePane = require('node:fs').readFileSync(
+    'src/renderer/components/LivePane.tsx',
+    'utf8'
+  );
+  assert.ok(
+    /recordSettings: PaneRecordSettings;/.test(livePane),
+    'LivePane must require recordSettings (no question mark)'
+  );
+});
+
+test('recording is refused when free space is below the warning threshold', () => {
+  const { assessDiskSpace } = require('../dist-electron/main/recorder-manager.js');
+
+  const GB = 1024 ** 3;
+  // The default threshold is 20 GB; an hour of capture is a couple of GB.
+  const low = assessDiskSpace({ freeBytes: 2 * GB, warnGb: 20 });
+  assert.equal(low.ok, false);
+  assert.ok(/空间/.test(low.message), 'message should mention space: ' + low.message);
+
+  const fine = assessDiskSpace({ freeBytes: 50 * GB, warnGb: 20 });
+  assert.equal(fine.ok, true);
+  assert.equal(fine.message, undefined);
+
+  // Threshold of 0 means the user turned the check off.
+  const disabled = assessDiskSpace({ freeBytes: 0.5 * GB, warnGb: 0 });
+  assert.equal(disabled.ok, true);
+
+  // Unknown free space must not block recording.
+  const unknown = assessDiskSpace({ freeBytes: null, warnGb: 20 });
+  assert.equal(unknown.ok, true);
+});
+
 test('cookies are only sent to hosts their domain covers', () => {
   const douyuCookie = { name: 'dy', value: 'S1', domain: '.douyu.com' };
   const wwwCookie = { name: 'www', value: 'S2', domain: 'www.douyu.com' };

@@ -470,6 +470,19 @@ export interface ActiveWatchPanePayload {
 }
 
 /** Input for starting a recording on one pane. */
+/**
+ * Recording settings a pane needs to start a take.
+ *
+ * Passed as one object so a caller cannot supply one field and silently omit
+ * the other; a missing field is a compile error.
+ */
+export interface PaneRecordSettings {
+  /** 'follow' records the pane's current quality; otherwise a pinned tier id. */
+  qualityMode: string;
+  /** Free-space threshold in GB; 0 disables the check. */
+  diskWarnGb: number;
+}
+
 export interface StartRecordingInput {
   /** Stable pane identity; never the slot index. */
   paneUid: string;
@@ -479,6 +492,8 @@ export interface StartRecordingInput {
   url: string;
   fallbackUrl?: string;
   referer?: string;
+  /** Free-space threshold in GB; 0 or undefined uses the configured default. */
+  diskWarnGb?: number;
 }
 
 export type StartRecordingResult =

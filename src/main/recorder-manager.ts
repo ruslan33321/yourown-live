@@ -13,6 +13,7 @@ import {
   resolveRecordDir,
   toPartFileName,
 } from '../shared/recorder';
+import { RECORD_SETTING_DEFAULTS } from '../shared/recorder-settings';
 import type {
   PlatformId,
   PendingRecording,
@@ -147,6 +148,16 @@ export async function startPaneRecording(input: StartRecordingInput): Promise<St
   }
 
   const dir = getRecordDir();
+  // Refuse to start a take that cannot finish: an hour of capture is several
+  // gigabytes, and a full disk mid-recording leaves a broken file.
+  const disk = assessDiskSpace({
+    freeBytes: await getFreeDiskBytes(dir),
+    warnGb: input.diskWarnGb ?? RECORD_SETTING_DEFAULTS.recordDiskWarnGb,
+  });
+  if (!disk.ok) {
+    return { ok: false, error: disk.message ?? '磁盘空间不足' };
+  }
+
   const baseName = buildRecordingFileName(input.platform, input.title, new Date());
   const { fileName, filePath } = uniqueTarget(dir, baseName);
   const recordingId = `${input.paneUid}:${Date.now()}`;
@@ -280,6 +291,42 @@ export async function stopAllRecordings(timeoutMs = 5000): Promise<{ stopped: nu
     active.map(([paneUid]) => awaitPaneRecording(paneUid, timeoutMs))
   );
   return { stopped: results.filter(Boolean).length, timedOut: results.some((r) => r === null) };
+}
+
+const GB_BYTES = 1024 ** 3;
+
+/**
+ * Decides whether there is room to start a recording.
+ *
+ * Kept pure so the rule is testable: `freeBytes` is null when the platform
+ * cannot report it, and a threshold of 0 means the user disabled the check.
+ */
+export function assessDiskSpace(input: {
+  freeBytes: number | null;
+  warnGb: number;
+}): { ok: boolean; message?: string } {
+  const { freeBytes, warnGb } = input;
+  if (!Number.isFinite(warnGb) || warnGb <= 0) return { ok: true };
+  if (freeBytes === null || !Number.isFinite(freeBytes)) return { ok: true };
+  if (freeBytes >= warnGb * GB_BYTES) return { ok: true };
+  const freeGb = freeBytes / GB_BYTES;
+  return {
+    ok: false,
+    message:
+      `磁盘剩余空间不足：${freeGb.toFixed(1)} GB，低于设定的 ${warnGb} GB。` +
+      '清理空间或在设置中调低阈值后再录制。',
+  };
+}
+
+/** Free bytes on the volume holding `dir`, or null when it cannot be read. */
+export async function getFreeDiskBytes(dir: string): Promise<number | null> {
+  try {
+    const { statfs } = await import('node:fs/promises');
+    const stats = await statfs(dir);
+    return stats.bavail * stats.bsize;
+  } catch {
+    return null;
+  }
 }
 
 /**

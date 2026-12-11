@@ -49,6 +49,7 @@ import type {
   DanmakuMode,
   DanmakuStatusEvent,
   DirectStreamResult,
+  PaneRecordSettings,
   PaneSlot,
   PaneViewMode,
   PlatformId,
@@ -341,8 +342,14 @@ interface LivePaneProps {
   onChangeDanmakuMode: (mode: DanmakuMode) => void;
   onChangeDanmakuBlockKeywords: (keywords: string[]) => void;
   onChangeDanmakuShowSuperChat: (show: boolean) => void;
-  /** 'follow' (default) records the pane's current quality; otherwise a pinned id. */
-  recordQualityMode?: string;
+  /**
+   * Recording settings for this pane.
+   *
+   * Required, not optional: as an optional prop these were silently dropped
+   * when SplitGrid was rewritten during an upstream merge, and quality
+   * pinning plus the disk threshold stopped working with a clean typecheck.
+   */
+  recordSettings: PaneRecordSettings;
   onUpdatePanePrefs: (
     slotIndex: number,
     patch: Partial<
@@ -437,7 +444,7 @@ export const LivePane = memo(function LivePane({
   onChangeDanmakuMode,
   onChangeDanmakuBlockKeywords,
   onChangeDanmakuShowSuperChat,
-  recordQualityMode,
+  recordSettings,
   onUpdatePanePrefs,
   onToggleMaximize,
   onToggleFullscreen,
@@ -2049,7 +2056,9 @@ export const LivePane = memo(function LivePane({
     // A pinned quality means the recording must switch the pane to that tier
     // first; 'follow' (or unset) keeps whatever is playing.
     const pinnedQuality =
-      recordQualityMode && recordQualityMode !== 'follow' ? recordQualityMode : undefined;
+      recordSettings.qualityMode && recordSettings.qualityMode !== 'follow'
+        ? recordSettings.qualityMode
+        : undefined;
     if (pinnedQuality && pinnedQuality !== directQualityId) {
       onUpdatePanePrefs(pane.slotIndex, { preferredQualityId: pinnedQuality });
     }
@@ -2061,6 +2070,7 @@ export const LivePane = memo(function LivePane({
       url: directStream.flvUrl,
       fallbackUrl: directStream.flvFallbackUrl,
       referer: directStream.referer,
+      diskWarnGb: recordSettings.diskWarnGb,
     });
     if (!res.ok) {
       showTempHint(`录制启动失败：${res.error}`, 5000);
