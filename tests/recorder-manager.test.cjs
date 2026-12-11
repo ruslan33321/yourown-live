@@ -235,6 +235,33 @@ test('SplitGrid forwards the recording settings to every pane', () => {
   );
 });
 
+test('danmaku drops are counted, not silent', () => {
+  // A busy room can exceed the per-slot batch ceiling; the old code evicted the
+  // oldest message with no record, so viewers silently lost chat. The counter
+  // must exist and the batch must carry it for the renderer to surface.
+  const src = require('node:fs').readFileSync('src/main/danmaku-manager.ts', 'utf8');
+  assert.ok(
+    /droppedSinceReport/.test(src),
+    'dropped messages must be counted'
+  );
+  assert.ok(
+    /console\.warn\([\s\S]{0,200}?丢弃/.test(src),
+    'a sustained overflow must be reported, not swallowed'
+  );
+  assert.ok(
+    /MAX_PER_SLOT_BATCH\s*=\s*(\d+)/.test(src),
+    'the batch ceiling should stay a named constant'
+  );
+  const m = src.match(/MAX_PER_SLOT_BATCH\s*=\s*(\d+)/);
+  const cap = Number(m[1]);
+  assert.ok(cap >= 20, 'ceiling should not shrink below the current 20: ' + cap);
+  // The ceiling is meaningful only relative to the flush interval.
+  assert.ok(
+    /setTimeout\(\(\) => \{[\s\S]{0,200}?\}, (\d+)\)/.test(src),
+    'flush delay should be explicit'
+  );
+});
+
 test('byte sizes are formatted for humans', () => {
   const { formatBytes } = require('../dist-electron/shared/recorder.js');
   assert.equal(formatBytes(0), '0 B');

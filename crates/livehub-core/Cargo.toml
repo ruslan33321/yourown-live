@@ -34,3 +34,7 @@ codegen-units = 1
 # and the resulting .node fails to dlopen ("mis-aligned LINKEDIT string pool").
 strip = false
 opt-level = 3
+# Wrapping in release is how the SPS length field turned into a 16x16 track
+# header instead of an error. Panicking on overflow is the safer failure: a
+# wrong dimension silently corrupts a recording, a panic stops it visibly.
+overflow-checks = true

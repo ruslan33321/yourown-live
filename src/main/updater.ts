@@ -664,6 +664,29 @@ function createProgressTracker(
   };
 }
 
+/**
+ * Rejects a download length that cannot be right.
+ *
+ * The server chooses the length, and the parallel path truncates the file to it
+ * before writing, so a hostile mirror could pre-allocate a sparse file of any
+ * size it liked (touching AV, backups and sync) before the checksum ever runs.
+ */
+const MAX_UPDATE_BYTES = 2 * 1024 ** 3;
+
+function assertPlausibleSize(totalBytes: number, expectedSize: number): void {
+  if (!Number.isFinite(totalBytes) || totalBytes <= 0) {
+    throw new Error('更新源返回的文件大小无效，已拒绝');
+  }
+  if (Number.isFinite(expectedSize) && expectedSize > 0 && totalBytes > expectedSize) {
+    throw new Error(
+      `更新源声明的文件大小 ${totalBytes} 字节超过官方记录 ${expectedSize} 字节，已拒绝`
+    );
+  }
+  if (totalBytes > MAX_UPDATE_BYTES) {
+    throw new Error(`更新包大小 ${totalBytes} 字节异常，已拒绝`);
+  }
+}
+
 async function downloadInParallelRanges(
   targetUrl: string,
   partPath: string,
@@ -672,7 +695,9 @@ async function downloadInParallelRanges(
   nodeLabel: string,
   fileName: string,
   controller: AbortController,
-  emitProgress: (progress: UpdateDownloadProgress) => void
+  emitProgress: (progress: UpdateDownloadProgress) => void,
+  /** Size the release metadata claims; 0 when unknown. */
+  expectedSize = 0
 ): Promise<{ bytes: number; segmentCount: number }> {
   const segmentCount = Math.min(
     PARALLEL_SEGMENTS,
@@ -710,6 +735,8 @@ async function downloadInParallelRanges(
     emitProgress
   );
   tracker.emitNow();
+
+  assertPlausibleSize(totalBytes, expectedSize);
 
   const fh = await fs.open(partPath, 'w');
   try {
@@ -888,8 +915,12 @@ async function downloadSingleStream(
   fileName: string,
   controller: AbortController,
   abortPromise: Promise<never>,
-  emitProgress: (progress: UpdateDownloadProgress) => void
+  emitProgress: (progress: UpdateDownloadProgress) => void,
+  expectedSize = 0
 ): Promise<number> {
+  // Same guard as the parallel path: the streamed length comes from the server.
+  assertPlausibleSize(expectedTotalBytes > 0 ? expectedTotalBytes : 1, expectedSize);
+
   const response = await fetchWithTimeout(
     targetUrl,
     {
@@ -1137,7 +1168,8 @@ export async function downloadUpdateAsset(
             endpoint.nodeLabel,
             safeName,
             controller,
-            emitProgress
+            emitProgress,
+            options?.expectedSize ?? 0
           );
           return { bytes, endpoint, parallel: true, segmentCount };
         } catch (rangeErr) {
@@ -1162,7 +1194,8 @@ export async function downloadUpdateAsset(
         safeName,
         controller,
         abortPromise,
-        emitProgress
+        emitProgress,
+        options?.expectedSize ?? 0
       );
       return { bytes, endpoint, parallel: false, segmentCount: 1 };
     };

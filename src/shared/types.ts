@@ -345,6 +345,11 @@ export interface UpdateDownloadOptions {
   channel?: UpdateDownloadChannel;
   expectedSha256?: string;
   checksumsUrl?: string;
+  /**
+   * Size the release metadata claims for this asset. Used to reject a mirror
+   * that declares a different (e.g. enormous) length before it is written.
+   */
+  expectedSize?: number;
 }
 
 export interface AppUpdateCheckResult {

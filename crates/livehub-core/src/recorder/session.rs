@@ -652,6 +652,14 @@ fn parse_dimensions(sps: &[u8], is_hevc: bool) -> Option<(u32, u32)> {
     }
     let _direct_8x8_inference_flag = reader.read_bit()?;
 
+    // These come straight from the stream, so they must be range-checked before
+    // the arithmetic: a crafted SPS asking for 0x1000_0000 macroblocks would
+    // otherwise wrap (release builds have overflow-checks off) and the muxer
+    // would declare a 16x16 track. 65535 macroblocks is far past 8K.
+    const MAX_MBS: u32 = 65535;
+    if pic_width_in_mbs_minus1 >= MAX_MBS || pic_height_in_map_units_minus1 >= MAX_MBS {
+        return None;
+    }
     let mut width = (pic_width_in_mbs_minus1 + 1) * 16;
     // Field-coded pictures halve the vertical unit count.
     let mut height = (pic_height_in_map_units_minus1 + 1) * 16 * (2 - frame_mbs_only_flag);
@@ -1056,6 +1064,14 @@ mod tests {
             0x03, 0x00, 0x80, 0x00, 0x00, 0x19,
         ];
         assert_eq!(parse_dimensions(&sps360, false), Some((640, 360)));
+
+        // A width past 65535 macroblocks must be refused, not wrapped. In
+        // release builds this used to overflow silently and the muxer wrote a
+        // 16x16 track header for a 4K stream.
+        let huge: [u8; 13] = [
+            0x67, 0x42, 0x00, 0x1e, 0xf4, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0xf0,
+        ];
+        assert_eq!(parse_dimensions(&huge, false), None, "oversized width must be rejected");
 
         // Anything shorter than a usable SPS must not panic.
         assert_eq!(parse_dimensions(&[0x67, 0x42], false), None);

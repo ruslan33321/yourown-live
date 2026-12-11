@@ -167,6 +167,15 @@ pub async fn start_recording(opts: RecordOptionsJs) -> napi::Result<()> {
     }
 
     tokio::spawn(async move {
+        // A panic anywhere below would otherwise leave the slot "done: false"
+        // forever: await_recording_finalized would never resolve and the pane
+        // could never record again. This guard marks the task finished on every
+        // exit path, including unwinding.
+        let _done_guard = DoneGuard {
+            slot: result_slot.clone(),
+            state: state_slot.clone(),
+        };
+
         let mut engine = RecordingEngine::new(&session_opts);
         let stream_outcome = stream_into(&mut engine, &session_opts, &cancel).await;
 
@@ -221,6 +230,36 @@ pub async fn start_recording(opts: RecordOptionsJs) -> napi::Result<()> {
     });
 
     Ok(())
+}
+
+/// Marks a recording finished even when the task exits abnormally.
+///
+/// The normal path sets `done` itself; this guard only fills in when the task
+/// panicked or returned early, so the entry can never stay "recording" forever.
+struct DoneGuard {
+    slot: Arc<Mutex<RecordingOutcomeSlot>>,
+    state: Arc<Mutex<(String, i64, i64, Option<String>)>>,
+}
+
+impl Drop for DoneGuard {
+    fn drop(&mut self) {
+        if let Ok(mut slot) = self.slot.lock() {
+            if !slot.done {
+                slot.done = true;
+                if slot.error.is_none() {
+                    slot.error = Some("录制任务异常退出".to_string());
+                }
+            }
+        }
+        if let Ok(mut st) = self.state.lock() {
+            if st.0 == "recording" {
+                st.0 = "failed".to_string();
+                if st.3.is_none() {
+                    st.3 = Some("录制任务异常退出".to_string());
+                }
+            }
+        }
+    }
 }
 
 /// Signals a recording to stop. Returns immediately.

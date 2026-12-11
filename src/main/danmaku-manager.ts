@@ -57,7 +57,12 @@ const BILI_WBI_MIXIN = [
 
 // Pre-allocated byte signature to skip non-chat Douyin frames before Protobuf decoding
 const DOUYIN_CHAT_SIG = Buffer.from('WebcastChatMessage');
-const MAX_PER_SLOT_BATCH = 20;
+/**
+ * Messages queued per pane between flushes. The old value of 20 combined with a
+ * 120ms flush capped a pane at ~166 msg/s, and a busy room silently lost the
+ * rest. 200 raises the ceiling to ~1660 msg/s while keeping each IPC batch small.
+ */
+const MAX_PER_SLOT_BATCH = 200;
 
 function md5(s: string): string {
   return crypto.createHash('md5').update(s).digest('hex');
@@ -509,6 +514,13 @@ export class DanmakuManager {
   >();
   private pendingScByLease = new Map<string, PendingSuperChatLeaseBucket>();
   private flushTimer: NodeJS.Timeout | null = null;
+  /**
+   * Messages dropped because a pane hit its batch ceiling. Reported on the next
+   * flush so a busy room is visibly truncated rather than silently thinned.
+   */
+  private droppedSinceReport = 0;
+  /** Timestamp of the last drop warning, so a busy room cannot flood the log. */
+  private lastDropWarnAt = 0;
   private scFlushTimer: NodeJS.Timeout | null = null;
   private rendererHidden = false;
   private rendererHiddenSince = 0;
@@ -694,8 +706,11 @@ export class DanmakuManager {
           bucket.messages.shift();
         } else {
           // Bucket is already full of SC projections; drop incoming normal message instead of evicting SC
+          this.droppedSinceReport += 1;
           continue;
         }
+        // Whichever branch evicted something, one message is lost this flush.
+        this.droppedSinceReport += 1;
       }
       if (lease.kind === 'cast' && superChat) {
         bucket.messages.push({
@@ -751,6 +766,18 @@ export class DanmakuManager {
           }
         }
         this.pendingByLease.clear();
+
+        if (this.droppedSinceReport > 0) {
+          // Throttled: a sustained overflow would otherwise log every flush.
+          const now = Date.now();
+          if (now - this.lastDropWarnAt >= 30_000) {
+            this.lastDropWarnAt = now;
+            console.warn(
+              `[danmaku] 弹幕过快，本次丢弃 ${this.droppedSinceReport} 条（每个分屏每批上限 ${MAX_PER_SLOT_BATCH}）`
+            );
+          }
+          this.droppedSinceReport = 0;
+        }
 
         if (desktopBatch.length > 0) {
           this.emitBatch(desktopBatch);
