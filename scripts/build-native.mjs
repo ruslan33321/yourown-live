@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -100,7 +101,19 @@ function syncAddonFile(src, dest) {
       // Proceed to copyFileSync
     }
   }
-  copyFileSync(src, dest);
+  if (process.platform !== 'darwin') {
+    copyFileSync(src, dest);
+    return;
+  }
+
+  // macOS 会缓存已加载文件的代码签名，需用新文件替换原生模块。
+  const temp = `${dest}.${randomUUID()}.tmp`;
+  try {
+    copyFileSync(src, temp);
+    renameSync(temp, dest);
+  } finally {
+    rmSync(temp, { force: true });
+  }
 }
 
 function copyBuiltAddons() {

@@ -9,12 +9,14 @@ export interface NativeDanmakuItem {
   user: string;
   text: string;
   color?: string;
+  uid?: string;
 }
 
 export interface NativeSuperChatItem {
   id?: string;
   user: string;
   text: string;
+  uid?: string;
   price?: number;
   durationSec?: number;
   remainSec?: number;

@@ -28,8 +28,9 @@ import {
   sanitizeHexColor,
   sortSuperChatsNewestFirst,
 } from '../shared/superchat';
-import { supportsDirectDanmaku } from '../shared/platforms';
+import { getDirectDanmakuMaxLength, supportsDirectDanmaku, supportsDirectDanmakuSend } from '../shared/platforms';
 import { recordDiagnostic } from './diagnostics';
+import { DouyuDanmakuSender } from './douyu-danmaku-sender';
 import { getNativeCore, type LiveHubNativeBinding, type NativeSuperChatItem } from './native-core';
 import { resolveDouyuRealRid } from './stream-extractor';
 import {
@@ -440,13 +441,14 @@ const MAX_RETAINED_SC_ROOMS = 16;
 const MAX_CANONICAL_ALIASES = 128;
 const SC_ROOM_RETENTION_MS = 30 * 60 * 1000;
 
-function hasNativeSuperChatDecoder(native: LiveHubNativeBinding | null): boolean {
+function hasNativeSuperChatDecoder(native: LiveHubNativeBinding | null, requireAuthorUid = false): boolean {
   if (!native) return false;
   try {
     const caps = native.getCoreInfo().capabilities;
     return (
       Array.isArray(caps) &&
       caps.includes('superchat-v1') &&
+      (!requireAuthorUid || caps.includes('danmaku-author-uid')) &&
       typeof native.decodeDouyuFrameV2 === 'function' &&
       typeof native.decodeBilibiliPacketV2 === 'function' &&
       typeof native.decodeHuyaFrameV2 === 'function'
@@ -474,6 +476,7 @@ function convertNativeSuperChats(
       id: item.id,
       user: item.user,
       text: item.text,
+      uid: item.uid,
       price: item.price,
       durationSec,
       ts,
@@ -490,6 +493,8 @@ function buildDanmakuRoomKey(platform: PlatformId, roomId: string): string {
 
 export class DanmakuManager {
   private rooms = new Map<string, ActiveRoomDanmaku>();
+  private douyuSender = new DouyuDanmakuSender();
+  private localAuthorUids: Partial<Record<PlatformId, string>> = {};
   private leaseToRoomKey = new Map<string, string>();
   private leaseGenerationById = new Map<string, number>();
   private canonicalByRoomKey = new Map<string, string>();
@@ -556,6 +561,10 @@ export class DanmakuManager {
   }): void {
     this.emitCastBatch = callbacks.emitCastBatch;
     this.emitCastStatus = callbacks.emitCastStatus;
+  }
+
+  public setLocalAuthorUid(platform: 'douyu' | 'bilibili', uid?: string): void {
+    this.localAuthorUids[platform] = uid && /^[1-9]\d{0,19}$/.test(uid) ? uid : undefined;
   }
 
   public setRendererHidden(hidden: boolean): void {
@@ -650,6 +659,7 @@ export class DanmakuManager {
     user: string,
     text: string,
     color?: string,
+    authorUid?: unknown,
     superChat?: SuperChatBadgeMeta
   ): void {
     if (!this.shouldDecodeRoom(entry)) return;
@@ -657,6 +667,11 @@ export class DanmakuManager {
     if (!clean) return;
     const cleanUser = user.trim();
     const cleanText = superChat ? clean : clean.slice(0, 80);
+    const localUid = this.localAuthorUids[entry.platform];
+    const isSelf = localUid !== undefined && (
+      authorUid === localUid ||
+      (typeof authorUid === 'number' && Number.isSafeInteger(authorUid) && String(authorUid) === localUid)
+    );
     const ts = Date.now();
     this.msgSeq += 1;
     const seqId = this.msgSeq;
@@ -700,6 +715,7 @@ export class DanmakuManager {
           user: cleanUser,
           text: cleanText,
           color,
+           ...(isSelf && lease.kind === 'desktop' ? { isSelf: true } : {}),
           ...(superChat ? { superChat } : {}),
           ts,
         });
@@ -964,7 +980,7 @@ export class DanmakuManager {
     const nowMs = options.nowMs ?? Date.now();
     const store = this.getOrCreateSuperChatStore(entry.canonicalRoomKey, entry.platform);
     const changedUpserts: SuperChatItem[] = [];
-    const projectedLiveItems: SuperChatItem[] = [];
+    const projectedLiveItems: { item: SuperChatItem; uid?: string | number }[] = [];
     const appliedDeletes: string[] = [];
     const batchDeletedSet = new Set<string>();
 
@@ -1043,7 +1059,7 @@ export class DanmakuManager {
       store.items.set(id, { item, isJpn });
       changedUpserts.push(item);
       if (!existing && options.projectToDanmaku) {
-        projectedLiveItems.push(item);
+        projectedLiveItems.push({ item, uid: raw.uid });
       }
     }
 
@@ -1064,9 +1080,9 @@ export class DanmakuManager {
     );
 
     if (options.projectToDanmaku && projectedLiveItems.length > 0) {
-      for (const sc of projectedLiveItems) {
+      for (const { item: sc, uid } of projectedLiveItems) {
         if (store.deletedIds.has(sc.id)) continue;
-        this.enqueueRoom(entry, sc.user, sc.text, '#fbbf24', {
+        this.enqueueRoom(entry, sc.user, sc.text, '#fbbf24', uid, {
           id: sc.id,
           price: sc.price,
           priceLabel: sc.priceLabel,
@@ -1084,7 +1100,7 @@ export class DanmakuManager {
   ): void {
     for (let i = 0; i < batch.messages.length; i++) {
       const it = batch.messages[i];
-      this.enqueueRoom(entry, it.user, it.text, it.color);
+      this.enqueueRoom(entry, it.user, it.text, it.color, it.uid);
     }
     if (batch.superChats.length > 0 || batch.deletedSuperChatIds.length > 0) {
       this.applyDecodedSuperChats(entry, batch.superChats, batch.deletedSuperChatIds, {
@@ -1332,6 +1348,7 @@ export class DanmakuManager {
       this.scFlushTimer = null;
     }
     this.pendingByLease.clear();
+    this.douyuSender.dispose();
     this.pendingScByLease.clear();
     this.roomSuperChats.clear();
     this.canonicalByRoomKey.clear();
@@ -1427,7 +1444,7 @@ export class DanmakuManager {
     this.bindCanonicalRoomKey(entry, 'douyu', rid);
 
     const native = getNativeCore();
-    const useNativeSc = hasNativeSuperChatDecoder(native);
+    const useNativeSc = hasNativeSuperChatDecoder(native, true);
     const pack = (str: string) => {
       if (native) return native.encodeDouyuStt(str);
       const body = Buffer.from(`${str}\0`, 'utf-8');
@@ -1570,7 +1587,7 @@ export class DanmakuManager {
       this.bindCanonicalRoomKey(entry, 'bilibili', String(cachedRid));
     }
     const native = getNativeCore();
-    const useNativeSc = hasNativeSuperChatDecoder(native);
+    const useNativeSc = hasNativeSuperChatDecoder(native, true);
     const qs = native
       ? native.signBilibiliWbi(
           { id: String(realRid), type: '0' },
@@ -2024,20 +2041,24 @@ export class DanmakuManager {
     if (!text) {
       return { ok: false, error: '弹幕内容不能为空' };
     }
-    if (platform !== 'bilibili') {
+    if (!supportsDirectDanmakuSend(platform)) {
       return {
         ok: false,
         unsupportedPlatform: true,
-        error: '直连发弹幕暂仅支持 B站，当前平台可一键切网页发送',
+        error: '当前平台可切换到网页模式发弹幕',
       };
     }
-    if (text.length > 40) {
-      return { ok: false, error: '单条弹幕长度不能超过 40 字' };
+    const maxLength = getDirectDanmakuMaxLength(platform);
+    if (text.length > maxLength) {
+      return { ok: false, error: `单条弹幕长度不能超过 ${maxLength} 字` };
     }
 
     const liveSession = this.getSession?.();
     if (!liveSession) {
       return { ok: false, error: '会话未就绪，请重试' };
+    }
+    if (platform === 'douyu') {
+      return this.douyuSender.send(liveSession, roomId, text);
     }
 
     try {

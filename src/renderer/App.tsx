@@ -190,6 +190,12 @@ export function App() {
   const applyAuthStatusUpdate = useCallback(
     (nextStatus: AuthStatusMap, changedPlatform?: PlatformId) => {
       const prev = prevAuthRef.current;
+      for (const platform of ['douyu', 'bilibili'] as const) {
+        const current = prev[platform].danmakuAuth;
+        if (current && current.revision > (nextStatus[platform].danmakuAuth?.revision ?? -1)) {
+          nextStatus = { ...nextStatus, [platform]: prev[platform] };
+        }
+      }
       const platformsToReload: PlatformId[] = [];
       if (authHydratedRef.current) {
         PLATFORM_LIST.forEach(({ id: pid }) => {
@@ -271,9 +277,8 @@ export function App() {
       setChannels(state.channels);
       setSettings(state.settings);
       setWebviewPreloadPath(preloadPath);
-      prevAuthRef.current = initialAuth;
+      applyAuthStatusUpdate(initialAuth);
       authHydratedRef.current = true;
-      setAuthStatus(initialAuth);
       setHydrated(true);
       if (state.settings.alwaysOnTop) {
         void window.livehub.setAlwaysOnTop(true);
@@ -1335,7 +1340,7 @@ export function App() {
     setMaximizedSlotIndex((cur) => (cur === slotIndex ? null : cur));
     setFullscreenSlotIndex((cur) => {
       if (cur === slotIndex) {
-        void window.livehub?.setWindowFullScreen?.(false);
+        void window.livehub?.setPlayerWindowFullScreen?.(false);
         return null;
       }
       return cur;
@@ -1400,7 +1405,7 @@ export function App() {
     setMaximizedSlotIndex((cur) => (cur !== null && cur >= nextCount ? null : cur));
     setFullscreenSlotIndex((cur) => {
       if (cur !== null && cur >= nextCount) {
-        void window.livehub?.setWindowFullScreen?.(false);
+        void window.livehub?.setPlayerWindowFullScreen?.(false);
         return null;
       }
       return cur;
@@ -1432,9 +1437,7 @@ export function App() {
       if (next === null && document.fullscreenElement) {
         void document.exitFullscreen().catch(() => {});
       }
-      if (typeof window.livehub?.setWindowFullScreen === 'function') {
-        void window.livehub.setWindowFullScreen(next !== null);
-      }
+      void window.livehub?.setPlayerWindowFullScreen?.(next !== null);
       return next;
     });
     setActiveSlotIndex(slotIndex);
@@ -1671,9 +1674,7 @@ export function App() {
           if (document.fullscreenElement) {
             void document.exitFullscreen().catch(() => {});
           }
-          if (typeof window.livehub?.setWindowFullScreen === 'function') {
-            void window.livehub.setWindowFullScreen(false);
-          }
+          void window.livehub?.setPlayerWindowFullScreen?.(false);
           return;
         }
         if (maximizedSlotIndex !== null && !document.fullscreenElement) {

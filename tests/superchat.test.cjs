@@ -100,7 +100,7 @@ function tarsList(tag, itemBuffers) {
 }
 
 test('Douyu decoder extracts nested comm_chatmsg, decimal cprice, and double-escaped voice_trlt list', () => {
-  const nestedChat = 'nn@A=斗鱼老哥@Stxt@A=恭喜夺冠@AS666@Scid@A=9001@S';
+  const nestedChat = 'nn@A=斗鱼老哥@Stxt@A=恭喜夺冠@AS666@Scid@A=9001@Suid@A=456@S';
   const pkt1 = packDouyuStt(
     `type@=comm_chatmsg/now@=1700000000000/cet@=120/cprice@=990/chatmsg@=${nestedChat}/`
   );
@@ -109,12 +109,13 @@ test('Douyu decoder extracts nested comm_chatmsg, decimal cprice, and double-esc
     'id@=vt77/un@=语音水友/content@=支持主播/realPrice@=5000/acptime@=1700000010/etime@=1700000130/';
   const voiceListEncoded = escapeStt(`${escapeStt(voiceItemInner)}/`);
   const pkt2 = packDouyuStt(`type@=voice_trlt/list@=${voiceListEncoded}/`);
-  const pkt3 = packDouyuStt('type@=chatmsg/nn@=路人/txt@=普通弹幕/col@=2/');
+  const pkt3 = packDouyuStt('type@=chatmsg/nn@=路人/txt@=普通弹幕/col@=2/uid@=123/');
 
   const res = decodeDouyuFrameWithSc(Buffer.concat([pkt1, pkt2, pkt3]), 1700000000000);
   assert.equal(res.messages.length, 1);
   assert.equal(res.messages[0].text, '普通弹幕');
   assert.equal(res.messages[0].color, '#38bdf8');
+  assert.equal(res.messages[0].uid, '123');
 
   assert.equal(res.superChats.length, 2);
   assert.equal(res.superChats[0].id, 'douyu:9001');
@@ -122,6 +123,7 @@ test('Douyu decoder extracts nested comm_chatmsg, decimal cprice, and double-esc
   assert.equal(res.superChats[0].text, '恭喜夺冠/666');
   assert.equal(res.superChats[0].price, 9.9);
   assert.equal(res.superChats[0].durationSec, 120);
+  assert.equal(res.superChats[0].uid, '456');
 
   assert.equal(res.superChats[1].id, 'douyu:vt:vt77');
   assert.equal(res.superChats[1].user, '语音水友');
@@ -136,6 +138,7 @@ test('Bilibili decoder handles Brotli SC, _JPN precedence, _DELETE, and HTTP sna
       cmd: 'SUPER_CHAT_MESSAGE',
       data: {
         id: 778899,
+        uid: 789,
         message: '长醒目留言'.repeat(30),
         price: 100,
         time: 300,
@@ -165,7 +168,8 @@ test('Bilibili decoder handles Brotli SC, _JPN precedence, _DELETE, and HTTP sna
     })
   );
 
-  const inner = Buffer.concat([packBili(5, scOrig), packBili(5, scJpn), packBili(5, scDel)]);
+  const chat = Buffer.from(JSON.stringify({ cmd: 'DANMU_MSG', info: [[], '普通弹幕', [123, '观众']] }));
+  const inner = Buffer.concat([packBili(5, scOrig), packBili(5, scJpn), packBili(5, scDel), packBili(5, chat)]);
   const brotliBody = zlib.brotliCompressSync(inner);
   const outer = packBili(5, brotliBody, 3);
 
@@ -174,6 +178,8 @@ test('Bilibili decoder handles Brotli SC, _JPN precedence, _DELETE, and HTTP sna
   assert.equal(res.superChats[0].id, 'bili:778899');
   assert.equal(res.superChats[0].text.length, 150);
   assert.equal(res.superChats[0].isJpn, false);
+  assert.equal(res.superChats[0].uid, 789);
+  assert.equal(res.messages[0].uid, 123);
   assert.equal(res.superChats[1].isJpn, true);
   assert.deepEqual(res.deletedSuperChatIds, ['bili:778899', 'bili:889900']);
 
@@ -357,9 +363,10 @@ test('DanmakuManager: same-batch add+delete convergence, tombstone cap, alias ro
   assert.ok(storeAfterDeletes.deletedIds.size <= MAX_ROOM_SUPER_CHAT_TOMBSTONES);
 
   // 3. Real SC arrives on roomShort -> must broadcast to BOTH slot 0 AND slot 1 (alias roomLong)
+  manager.setLocalAuthorUid('bilibili', '789');
   manager.applyDecodedSuperChats(
     roomShort,
-    [{ id: 'bili:ok-1', user: '真粉', text: '正常SC', price: 50, ts: 1700000002000 }],
+    [{ id: 'bili:ok-1', user: '真粉', text: '正常SC', uid: 789, price: 50, ts: 1700000002000 }],
     [],
     { projectToDanmaku: true }
   );
@@ -372,6 +379,7 @@ test('DanmakuManager: same-batch add+delete convergence, tombstone cap, alias ro
   await new Promise((r) => setTimeout(r, 180));
 
   const allDesktopMsgs = desktopBatches.flat();
+  assert.equal(allDesktopMsgs.find((m) => m.superChat?.id === 'bili:ok-1')?.isSelf, true);
   assert.equal(
     allDesktopMsgs.some((m) => m.text === '不该投影'),
     false,
@@ -386,6 +394,7 @@ test('DanmakuManager: same-batch add+delete convergence, tombstone cap, alias ro
   const tvScMsg = allCastMsgs.find((m) => m.text.includes('[SC ¥50]'));
   assert.ok(tvScMsg, 'TV cast should receive surviving SC text under flood');
   assert.equal(tvScMsg.superChat, undefined);
+  assert.equal(tvScMsg.isSelf, undefined);
 
   assert.ok(scEvents.some((e) => e.slotIndex === 0 && e.upserts?.some((u) => u.id === 'bili:ok-1')));
   assert.ok(scEvents.some((e) => e.slotIndex === 1 && e.upserts?.some((u) => u.id === 'bili:ok-1')));

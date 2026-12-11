@@ -124,7 +124,11 @@ export function supportsDirectDanmaku(
 export function supportsDirectDanmakuSend(
   platform: ChannelPlatform | null | undefined
 ): boolean {
-  return platform === 'bilibili';
+  return platform === 'bilibili' || platform === 'douyu';
+}
+
+export function getDirectDanmakuMaxLength(platform: PlatformId | null | undefined): number {
+  return platform === 'douyu' ? 50 : 40;
 }
 
 export function isValidXiaohongshuRoomId(roomId: string): boolean {

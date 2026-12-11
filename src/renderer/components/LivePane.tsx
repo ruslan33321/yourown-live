@@ -2905,6 +2905,9 @@ export const LivePane = memo(function LivePane({
               avatarUrl={directStream.avatarUrl}
               coverUrl={directStream.coverUrl}
               isPlatformLoggedIn={isPlatformLoggedIn}
+              danmakuAuth={parsedTarget && isLivePlatform(parsedTarget.platform)
+                ? authStatus[parsedTarget.platform].danmakuAuth
+                : undefined}
               streamKey={parsedTarget ? `${parsedTarget.platform}:${parsedTarget.roomId}` : pane.url || ''}
               flvUrl={directStream.flvUrl}
               flvFallbackUrl={directStream.flvFallbackUrl}

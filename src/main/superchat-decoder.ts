@@ -35,12 +35,14 @@ export interface DecodedDanmakuItem {
   user: string;
   text: string;
   color?: string;
+  uid?: string | number;
 }
 
 export interface DecodedSuperChatUpsert {
   id?: string;
   user: string;
   text: string;
+  uid?: string | number;
   price?: number;
   durationSec?: number;
   ts?: number;
@@ -146,6 +148,7 @@ export function decodeDouyuFrameWithSc(buf: Buffer, nowMs = Date.now()): Decoded
         user: (obj.nn || '').trim(),
         text: content,
         color: DOUYU_COLORS[obj.col || ''],
+        uid: obj.uid,
       });
       continue;
     }
@@ -166,6 +169,7 @@ export function decodeDouyuFrameWithSc(buf: Buffer, nowMs = Date.now()): Decoded
         ...(rawId ? { id: `douyu:${rawId}` } : {}),
         user,
         text,
+        uid: nested.uid || obj.uid,
         price,
         durationSec,
         ts: startMs,
@@ -202,6 +206,7 @@ export function decodeDouyuFrameWithSc(buf: Buffer, nowMs = Date.now()): Decoded
           ...(rawId ? { id: `douyu:vt:${rawId}` } : {}),
           user,
           text,
+          uid: item.uid,
           price,
           durationSec,
           ts: startMs,
@@ -219,6 +224,7 @@ export function decodeDouyuFrameWithSc(buf: Buffer, nowMs = Date.now()): Decoded
 interface BiliScPayload {
   id?: string | number;
   message?: string;
+  uid?: string | number;
   price?: number | string;
   time?: number | string;
   start_time?: number | string;
@@ -255,6 +261,7 @@ function parseBilibiliScPayload(
     ...(rawId ? { id: `bili:${rawId}` } : {}),
     user,
     text,
+    uid: data.uid,
     price,
     durationSec,
     ts: startMs,
@@ -334,7 +341,13 @@ export async function decodeBilibiliPacketWithSc(
             decColor && decColor !== 16777215
               ? `#${(decColor & 0xffffff).toString(16).padStart(6, '0')}`
               : undefined;
-          batch.messages.push({ user: nick, text, color: hexColor });
+          const uid = userArr[0];
+          batch.messages.push({
+            user: nick,
+            text,
+            color: hexColor,
+            uid: typeof uid === 'string' || typeof uid === 'number' ? uid : undefined,
+          });
         } else if (cmd === 'SUPER_CHAT_MESSAGE' || cmd === 'SUPER_CHAT_MESSAGE_JPN') {
           if (batch.superChats.length >= MAX_SUPER_CHATS_PER_PACKET) continue;
           const sc = parseBilibiliScPayload(j.data, nowMs, cmd === 'SUPER_CHAT_MESSAGE_JPN');

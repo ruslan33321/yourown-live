@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { Globe, KeyRound, Send } from 'lucide-react';
 import {
   clampDanmakuFontSize,
@@ -11,6 +11,8 @@ import {
   stabilizeDanmakuLanes,
 } from '../../shared/danmaku-layout';
 import {
+  PLATFORMS,
+  getDirectDanmakuMaxLength,
   supportsDirectDanmaku,
   supportsDirectDanmakuSend,
 } from '../../shared/platforms';
@@ -40,7 +42,9 @@ interface CanvasBullet {
   id: string;
   scId?: string;
   text: string;
+  repeatText?: string;
   color: string;
+  isSelf?: boolean;
   lane: number;
   x: number;
   width: number;
@@ -48,12 +52,31 @@ interface CanvasBullet {
   sprite: CachedSprite | null;
 }
 
+interface DanmakuHit {
+  text: string;
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
+interface DanmakuSelection {
+  text: string;
+  x: number;
+  y: number;
+  chatRight?: number;
+  keyboard: boolean;
+}
+
+export type DanmakuSendState = 'idle' | 'sending' | 'cooldown';
+
 export type DanmakuBatchSubscriber = (
   slotIndex: number,
   listener: (msgs: DanmakuMessage[]) => void
 ) => () => void;
 
 interface DanmakuOverlayProps {
+  playerRef: RefObject<HTMLDivElement | null>;
   slotIndex: number;
   platform?: PlatformId;
   isPlatformLoggedIn?: boolean;
@@ -71,6 +94,7 @@ interface DanmakuOverlayProps {
   blockKeywords?: string[];
   showSuperChat?: boolean;
   subscribeBatch?: DanmakuBatchSubscriber;
+  sendState: DanmakuSendState;
   onSendDanmaku?: (text: string) => Promise<SendDanmakuResult>;
   onLoginPlatform?: (platform: PlatformId) => void;
   onSwitchToWebMode?: () => void;
@@ -86,6 +110,7 @@ const MAX_CANVAS_BULLETS = 160;
 const MAX_CHAT_MESSAGES = 45;
 const MAX_SPRITE_CACHE = 192;
 const MAX_CANVAS_POOL = 48;
+const SELF_DANMAKU_BORDER = '#c2c0ff';
 const FONT_FAMILY =
   '-apple-system, BlinkMacSystemFont, "Segoe UI Variable", "PingFang SC", "Microsoft YaHei UI", sans-serif';
 
@@ -198,6 +223,7 @@ function renderSpriteToCanvas(
 }
 
 export const DanmakuOverlay = memo(function DanmakuOverlay({
+  playerRef,
   slotIndex,
   platform,
   isPlatformLoggedIn = false,
@@ -215,12 +241,14 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
   blockKeywords = [],
   showSuperChat = true,
   subscribeBatch,
+  sendState,
   onSendDanmaku,
   onLoginPlatform,
   onSwitchToWebMode,
 }: DanmakuOverlayProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const bulletsRef = useRef<CanvasBullet[]>([]);
+  const drawnHitsRef = useRef<DanmakuHit[]>([]);
   const spriteCacheRef = useRef<Map<string, CachedSprite>>(new Map());
   const seenIdsRef = useRef<Set<string>>(new Set());
   const rafRef = useRef<number | null>(null);
@@ -232,10 +260,13 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
   const [chatHovered, setChatHovered] = useState(false);
   const [chatMessages, setChatMessages] = useState<DanmakuMessage[]>([]);
   const [chatInput, setChatInput] = useState('');
-  const [chatSending, setChatSending] = useState(false);
-  const [chatCooldown, setChatCooldown] = useState(false);
-  const chatCooldownRef = useRef<number | null>(null);
   const chatInputRef = useRef<HTMLInputElement | null>(null);
+  const [selection, setSelection] = useState<DanmakuSelection | null>(null);
+  const [repeatFailure, setRepeatFailure] = useState<{ selection: DanmakuSelection; message: string } | null>(null);
+  const repeatPopoverRef = useRef<HTMLDivElement | null>(null);
+  const canDirectSend = supportsDirectDanmakuSend(platform);
+  const canRepeat = Boolean(canDirectSend && onSendDanmaku);
+  const maxLength = getDirectDanmakuMaxLength(platform);
 
   const safeOpacity = Math.max(0.15, Math.min(1, Number.isFinite(opacity) ? opacity : 0.85));
   const explicitFontScale =
@@ -263,6 +294,7 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
     mode,
     isObscured,
     isPriorityPane,
+    canRepeat,
     showSuperChat,
   });
   styleRef.current = {
@@ -277,6 +309,7 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
     mode,
     isObscured,
     isPriorityPane,
+    canRepeat,
     showSuperChat,
   };
 
@@ -358,6 +391,7 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
       releaseSpriteRef(sp);
     }
     bulletsRef.current = [];
+    drawnHitsRef.current.length = 0;
     bulletLayoutSizeRef.current = { w: 0, h: 0 };
 
     const cache = spriteCacheRef.current;
@@ -390,12 +424,7 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
   }, [streamKey]);
 
   useEffect(() => {
-    return () => {
-      if (chatCooldownRef.current !== null) {
-        window.clearTimeout(chatCooldownRef.current);
-      }
-      clearAllBulletsAndSprites();
-    };
+    return () => clearAllBulletsAndSprites();
   }, []);
 
   // Clear visible bullets & sprites when danmaku is toggled off (without forgetting already-seen message IDs)
@@ -449,6 +478,7 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
         const prevH = bulletLayoutSizeRef.current.h || sizeRef.current.h;
         sizeRef.current = { w, h, dpr };
         bulletLayoutSizeRef.current = { w, h };
+        drawnHitsRef.current.length = 0;
         canvas.width = targetW;
         canvas.height = targetH;
 
@@ -608,23 +638,46 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
         alive = stabilized.kept;
       }
 
+      const hits = cfg.canRepeat ? drawnHitsRef.current : null;
+      const hitHeight = Math.min(lineHeight, Math.ceil(effFont * 1.35));
+      let hitCount = 0;
       for (let i = 0; i < alive.length; i++) {
         const b = alive[i];
         const y = 8 + b.lane * lineHeight;
         if (b.sprite) {
+          const drawX = Math.round(b.x - padOffset);
+          const drawY = Math.round(y - padOffset);
+          const textX = drawX + padOffset;
+          const textY = drawY + padOffset;
           ctx.drawImage(
             b.sprite.canvas,
             0,
             0,
             b.sprite.canvas.width,
             b.sprite.canvas.height,
-            Math.round(b.x - padOffset),
-            Math.round(y - padOffset),
+            drawX,
+            drawY,
             b.sprite.w,
             b.sprite.h
           );
+          if (b.isSelf) {
+            ctx.strokeStyle = SELF_DANMAKU_BORDER;
+            ctx.lineWidth = 1.5;
+            ctx.strokeRect(textX - 3, textY - 2, b.width + 6, hitHeight + 4);
+          }
+          // 复用上一帧的命中记录，坐标与实际绘制位置保持一致。
+          if (hits && b.x < w && b.x + b.width > 0) {
+            const hit = hits[hitCount] ??= { text: '', left: 0, right: 0, top: 0, bottom: 0 };
+            hitCount += 1;
+            hit.text = b.repeatText ?? b.text;
+            hit.left = textX;
+            hit.right = hit.left + b.width;
+            hit.top = textY;
+            hit.bottom = hit.top + hitHeight;
+          }
         }
       }
+      if (hits) hits.length = hitCount;
 
       bulletsRef.current = alive;
       if (alive.length > 0 && !cfg.paused) {
@@ -783,9 +836,10 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
 
         existing.push({
           id: msg.id,
-          ...(msg.superChat ? { scId: msg.superChat.id } : {}),
+          ...(msg.superChat ? { scId: msg.superChat.id, repeatText: msg.text } : {}),
           text: displayText,
           color,
+          isSelf: msg.isSelf,
           lane: chosenLane,
           x: spawnX,
           width: textWidth,
@@ -858,28 +912,124 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
     }
   }, [chatMessages, mode, chatHovered]);
 
+  const selectDanmaku = useCallback((text: string, clientX: number, clientY: number, row?: HTMLElement, keyboard = false) => {
+    const player = playerRef.current;
+    if (!player) return;
+    const rect = player.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const scaleX = player.clientWidth / rect.width;
+    const chatRight = row?.closest('.danmaku-chat-panel')?.getBoundingClientRect().right;
+    setRepeatFailure(null);
+    setSelection({
+      text,
+      x: (clientX - rect.left) * scaleX,
+      y: (clientY - rect.top) * player.clientHeight / rect.height,
+      chatRight: chatRight === undefined ? undefined : (chatRight - rect.left) * scaleX,
+      keyboard,
+    });
+  }, [playerRef]);
+
+  useLayoutEffect(() => {
+    setSelection(null);
+    setRepeatFailure(null);
+  }, [streamKey, mode, enabled, isObscured, canRepeat]);
+
+  useEffect(() => {
+    const player = playerRef.current;
+    if (!player || !enabled || isObscured || !canRepeat || mode !== 'scroll') return;
+    const selectFromFrame = (event: MouseEvent) => {
+      if (!(event.target instanceof HTMLVideoElement) || event.button !== 0) return;
+      const canvas = canvasRef.current;
+      const rect = canvas?.getBoundingClientRect();
+      if (!rect?.width || !rect.height || event.detail > 1) {
+        setSelection(null);
+        return;
+      }
+      const { w, h } = sizeRef.current;
+      const x = (event.clientX - rect.left) * w / rect.width;
+      const y = (event.clientY - rect.top) * h / rect.height;
+      if (x >= 0 && x < w && y >= 0 && y < h) {
+        const hits = drawnHitsRef.current;
+        for (let i = hits.length - 1; i >= 0; i -= 1) {
+          const hit = hits[i];
+          if (x >= hit.left && x < hit.right && y >= hit.top && y < hit.bottom) {
+            selectDanmaku(hit.text, event.clientX, event.clientY);
+            return;
+          }
+        }
+      }
+      setSelection(null);
+    };
+    player.addEventListener('click', selectFromFrame);
+    return () => player.removeEventListener('click', selectFromFrame);
+  }, [playerRef, enabled, isObscured, canRepeat, mode, selectDanmaku]);
+
+  useLayoutEffect(() => {
+    const player = playerRef.current;
+    const popup = repeatPopoverRef.current;
+    if (!selection || !player || !popup) return;
+    const place = () => {
+      const gap = 8;
+      const y = Math.max(0, Math.min(player.clientHeight, selection.y));
+      const side = (selection.chatRight ?? player.clientWidth) + gap;
+      if (side + popup.offsetWidth + gap <= player.clientWidth) {
+        popup.style.maxHeight = `${Math.max(0, player.clientHeight - gap * 2)}px`;
+        popup.style.left = `${side}px`;
+        const top = Math.min(y - popup.offsetHeight / 2, player.clientHeight - popup.offsetHeight - gap);
+        popup.style.top = `${Math.max(gap, top)}px`;
+        return;
+      }
+      const above = Math.max(0, y - gap * 2);
+      const below = Math.max(0, player.clientHeight - y - gap * 2);
+      const popupHeight = popup.scrollHeight + popup.offsetHeight - popup.clientHeight;
+      const placeBelow = popupHeight <= below || below >= above;
+      popup.style.maxHeight = `${placeBelow ? below : above}px`;
+      const left = Math.min(selection.x, player.clientWidth - popup.offsetWidth - gap);
+      popup.style.left = `${Math.max(gap, left)}px`;
+      popup.style.top = `${placeBelow ? y + gap : y - popup.offsetHeight - gap}px`;
+    };
+    place();
+    if (selection.keyboard) popup.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true });
+    const observer = new ResizeObserver(place);
+    observer.observe(player);
+    observer.observe(popup);
+    const dismissOutside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !popup.contains(event.target)) setSelection(null);
+    };
+    const handlePopupKeys = (event: KeyboardEvent) => {
+      if (event.isComposing) return;
+      if (event.key === 'Enter' && event.target === player) setSelection(null);
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (popup.contains(document.activeElement)) player.focus({ preventScroll: true });
+      setSelection(null);
+    };
+    document.addEventListener('pointerdown', dismissOutside, true);
+    document.addEventListener('keydown', handlePopupKeys, true);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener('pointerdown', dismissOutside, true);
+      document.removeEventListener('keydown', handlePopupKeys, true);
+    };
+  }, [playerRef, selection]);
+
   const handleSubmitChatInput = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!onSendDanmaku || chatSending || chatCooldown) return;
-    const clean = chatInput.replace(/\s+/g, ' ').trim();
-    if (!clean) return;
-    setChatSending(true);
-    try {
-      const res = await onSendDanmaku(clean);
-      if (res.ok) {
-        setChatInput('');
-        setChatCooldown(true);
-        if (chatCooldownRef.current !== null) {
-          window.clearTimeout(chatCooldownRef.current);
-        }
-        chatCooldownRef.current = window.setTimeout(() => {
-          chatCooldownRef.current = null;
-          setChatCooldown(false);
-        }, 1500);
-      }
-    } finally {
-      setChatSending(false);
-      window.setTimeout(() => chatInputRef.current?.focus(), 0);
+    if (!onSendDanmaku || sendState !== 'idle' || !chatInput.trim()) return;
+    const res = await onSendDanmaku(chatInput);
+    if (res.ok) setChatInput('');
+    window.setTimeout(() => chatInputRef.current?.focus(), 0);
+  };
+
+  const handleRepeat = async () => {
+    if (!selection || !onSendDanmaku || !isPlatformLoggedIn || sendState !== 'idle' || selection.text.length > maxLength) return;
+    setRepeatFailure(null);
+    const res = await onSendDanmaku(selection.text);
+    if (res.ok) {
+      setSelection((current) => current === selection ? null : current);
+    } else if (res.error) {
+      setRepeatFailure({ selection, message: res.error });
     }
   };
 
@@ -890,14 +1040,52 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
     return null;
   }
 
+  const repeatTooLong = Boolean(selection && selection.text.length > maxLength);
+  const repeatStatus = repeatTooLong
+    ? `这条弹幕超过 ${maxLength} 字`
+    : repeatFailure?.selection === selection
+      ? repeatFailure?.message
+      : sendState === 'cooldown' ? '请稍候再发' : undefined;
+  const repeatPopover = selection && platform && canRepeat && !isObscured && (
+    <div
+      ref={repeatPopoverRef}
+      className="danmaku-repeat-popover"
+      role="group"
+      aria-label="弹幕 +1"
+      onClick={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => e.stopPropagation()}
+      onWheel={(e) => e.stopPropagation()}
+    >
+      <div className="danmaku-repeat-row">
+        <span className="danmaku-repeat-preview" title={selection.text}>{selection.text}</span>
+        {isPlatformLoggedIn ? (
+          <button
+            type="button"
+            className="danmaku-repeat-action"
+            aria-label="发送这条弹幕"
+            disabled={repeatTooLong || sendState !== 'idle'}
+            onClick={() => void handleRepeat()}
+          >
+            {sendState === 'sending' ? '发送中' : '+1'}
+          </button>
+        ) : (
+          <button type="button" className="danmaku-repeat-action" onClick={() => onLoginPlatform?.(platform)}>
+            登录{PLATFORMS[platform].shortName}
+          </button>
+        )}
+      </div>
+      {repeatStatus && <div className="danmaku-repeat-status" role="status">{repeatStatus}</div>}
+    </div>
+  );
+
   if (mode === 'chat') {
-    const canDirectSend = supportsDirectDanmakuSend(platform);
     const visibleChatMessages = chatMessages.filter((m) => {
       if (m.superChat && !showSuperChat) return false;
       if (matchers.length > 0 && matchers.some((fn) => fn(m.text))) return false;
       return true;
     });
-    return (
+    const ChatRow = canRepeat ? 'button' : 'div';
+    const chatPanel = (
       <div
         className="danmaku-chat-panel"
         style={{ opacity: Math.min(1, safeOpacity + 0.08) }}
@@ -917,41 +1105,34 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
             </div>
           ) : (
             visibleChatMessages.map((m) => {
-              if (m.superChat) {
-                const palette = resolveSuperChatPalette(
-                  m.superChat.price,
-                  m.superChat.bgColor,
-                  m.superChat.headerColor
-                );
-                return (
-                  <div
-                    key={m.id}
-                    className="danmaku-chat-row is-superchat"
-                    style={
-                      {
-                        fontSize: Math.max(11, Math.min(15, safeFontSize - 5)),
-                        '--sc-header': palette.headerColor,
-                        '--sc-bg': palette.bgColor,
-                      } as React.CSSProperties
-                    }
-                  >
-                    <span className="danmaku-chat-sc-badge">{m.superChat.priceLabel}</span>
-                    {m.user && <span className="danmaku-chat-user">{m.user}：</span>}
-                    <span className="danmaku-chat-text">{m.text}</span>
-                  </div>
-                );
-              }
+              const sc = m.superChat;
+              const palette = sc ? resolveSuperChatPalette(sc.price, sc.bgColor, sc.headerColor) : undefined;
+              const rowStyle = {
+                fontSize: Math.max(11, Math.min(15, safeFontSize - 5)),
+                ...(palette ? { '--sc-header': palette.headerColor, '--sc-bg': palette.bgColor } : {}),
+              };
               return (
-                <div
+                <ChatRow
                   key={m.id}
-                  className="danmaku-chat-row"
-                  style={{ fontSize: Math.max(11, Math.min(15, safeFontSize - 5)) }}
+                  type={canRepeat ? 'button' : undefined}
+                  className={`danmaku-chat-row${m.isSelf ? ' is-self' : ''}${sc ? ' is-superchat' : ''}`}
+                  style={rowStyle}
+                  onClick={canRepeat ? (event) => {
+                    const row = event.currentTarget;
+                    if (event.detail === 0) {
+                      const rect = row.getBoundingClientRect();
+                      selectDanmaku(m.text, rect.left + rect.width / 2, rect.top + rect.height / 2, row, true);
+                    } else {
+                      selectDanmaku(m.text, event.clientX, event.clientY, row);
+                    }
+                  } : undefined}
                 >
+                  {sc && <span className="danmaku-chat-sc-badge">{sc.priceLabel}</span>}
                   {m.user && <span className="danmaku-chat-user">{m.user}：</span>}
-                  <span className="danmaku-chat-text" style={m.color ? { color: m.color } : undefined}>
+                  <span className="danmaku-chat-text" style={!sc && m.color ? { color: m.color } : undefined}>
                     {m.text}
                   </span>
-                </div>
+                </ChatRow>
               );
             })
           )}
@@ -969,16 +1150,16 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
                     ref={chatInputRef}
                     className="danmaku-chat-input"
                     value={chatInput}
-                    maxLength={40}
+                    maxLength={maxLength}
                     onChange={(e) => setChatInput(e.target.value)}
-                    placeholder={chatCooldown ? '稍候片刻...' : '发条弹幕 (Enter)...'}
-                    disabled={chatSending}
+                    placeholder={sendState === 'cooldown' ? '稍候再发弹幕' : '发条弹幕 (Enter)...'}
+                    disabled={sendState === 'sending'}
                   />
                   <button
                     type="submit"
                     className="danmaku-chat-send-btn"
-                    disabled={chatSending || chatCooldown || !chatInput.trim()}
-                    title="直接发送 B站弹幕"
+                    disabled={sendState !== 'idle' || !chatInput.trim()}
+                    title={`发送${PLATFORMS[platform].shortName}弹幕`}
                   >
                     <Send size={12} />
                   </button>
@@ -987,15 +1168,15 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
                 <button
                   type="button"
                   className="danmaku-chat-helper-btn"
-                  onClick={() => onLoginPlatform?.('bilibili')}
+                  onClick={() => onLoginPlatform?.(platform)}
                 >
                   <KeyRound size={11} />
-                  <span>登录 B站后可直接发弹幕</span>
+                  <span>登录{PLATFORMS[platform].shortName}后可发弹幕</span>
                 </button>
               )
             ) : (
               <div className="danmaku-chat-helper-row">
-                <span>直连发弹幕暂仅支持 B站</span>
+                <span>当前平台支持网页发弹幕</span>
                 {onSwitchToWebMode && (
                   <button
                     type="button"
@@ -1012,14 +1193,23 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
         )}
       </div>
     );
+    return (
+      <>
+        {chatPanel}
+        {repeatPopover}
+      </>
+    );
   }
 
   return (
-    <canvas
-      ref={canvasRef}
-      className="danmaku-canvas-layer"
-      style={{ height: `${Math.round(areaRatio * 100)}%` }}
-      aria-hidden="true"
-    />
+    <>
+      <canvas
+        ref={canvasRef}
+        className="danmaku-canvas-layer"
+        style={{ height: `${Math.round(areaRatio * 100)}%` }}
+        aria-hidden="true"
+      />
+      {repeatPopover}
+    </>
   );
 });

@@ -44,8 +44,8 @@ const api: LiveHubAPI = {
   flushWatchStats: () => ipcRenderer.invoke('livehub:watch-stats-flush'),
   ackBeforeClose: () => ipcRenderer.invoke('livehub:ack-before-close'),
   setAlwaysOnTop: (flag: boolean) => ipcRenderer.invoke('livehub:set-always-on-top', flag),
-  setWindowFullScreen: (flag: boolean) =>
-    ipcRenderer.invoke('livehub:set-window-fullscreen', flag),
+  setPlayerWindowFullScreen: (flag: boolean) =>
+    ipcRenderer.invoke('livehub:set-player-window-fullscreen', flag),
   toggleBossHide: () => ipcRenderer.invoke('livehub:toggle-boss-hide'),
   setBossKeyShortcut: (shortcut: string) =>
     ipcRenderer.invoke('livehub:set-boss-key', shortcut),

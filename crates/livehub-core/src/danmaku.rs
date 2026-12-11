@@ -25,6 +25,7 @@ pub struct NativeDanmakuItem {
     pub user: String,
     pub text: String,
     pub color: Option<String>,
+    pub uid: Option<String>,
 }
 
 #[napi(object)]
@@ -33,6 +34,7 @@ pub struct NativeSuperChatItem {
     pub id: Option<String>,
     pub user: String,
     pub text: String,
+    pub uid: Option<String>,
     pub price: Option<f64>,
     pub duration_sec: Option<u32>,
     pub remain_sec: Option<u32>,
@@ -227,6 +229,13 @@ fn extract_douyu_field<'a>(txt: &'a str, slash_pat: &str, head_pat: &str) -> Opt
     None
 }
 
+fn json_uid(value: &Value) -> Option<String> {
+    value
+        .as_str()
+        .map(str::to_owned)
+        .or_else(|| value.as_u64().map(|uid| uid.to_string()))
+}
+
 fn map_douyu_color(code: &str) -> Option<String> {
     match code {
         "1" => Some("#ff4d4f".to_string()),
@@ -308,6 +317,7 @@ pub fn decode_douyu_slice(buf: &[u8], out: &mut Vec<NativeDanmakuItem>) {
                 clean
             },
             color,
+            uid: extract_douyu_field(txt, "/uid@=", "uid@=").map(str::to_owned),
         });
     }
 }
@@ -369,6 +379,7 @@ pub fn decode_douyu_slice_v2(buf: &[u8]) -> NativeFrameDecodeResult {
                     user,
                     text: clean,
                     color,
+                    uid: obj.get("uid").cloned(),
                 });
             }
             Some("comm_chatmsg") => {
@@ -413,6 +424,7 @@ pub fn decode_douyu_slice_v2(buf: &[u8]) -> NativeFrameDecodeResult {
                     id,
                     user,
                     text: clean,
+                    uid: nested.get("uid").or_else(|| obj.get("uid")).cloned(),
                     price,
                     duration_sec,
                     remain_sec: None,
@@ -474,6 +486,7 @@ pub fn decode_douyu_slice_v2(buf: &[u8]) -> NativeFrameDecodeResult {
                             id,
                             user,
                             text: clean,
+                            uid: item.get("uid").cloned(),
                             price,
                             duration_sec,
                             remain_sec: None,
@@ -581,9 +594,8 @@ fn decode_bilibili_slice_bounded(
                     if clean.is_empty() {
                         continue;
                     }
-                    let nick = info
-                        .get(2)
-                        .and_then(Value::as_array)
+                    let user = info.get(2).and_then(Value::as_array);
+                    let nick = user
                         .and_then(|u| u.get(1))
                         .and_then(Value::as_str)
                         .unwrap_or("")
@@ -604,6 +616,7 @@ fn decode_bilibili_slice_bounded(
                         user: nick,
                         text: clean,
                         color,
+                        uid: user.and_then(|u| u.first()).and_then(json_uid),
                     });
                 }
             } else if cmd.starts_with("SUPER_CHAT_MESSAGE") {
@@ -629,6 +642,7 @@ fn decode_bilibili_slice_bounded(
                         user: nick,
                         text: format!("[SC {}]{}", price_tag, clean),
                         color: Some("#fbbf24".to_string()),
+                        uid: data.get("uid").and_then(json_uid),
                     });
                 }
             }
@@ -759,6 +773,11 @@ fn decode_bilibili_slice_v2_bounded(
                         user: nick,
                         text: clean,
                         color,
+                        uid: info
+                            .get(2)
+                            .and_then(Value::as_array)
+                            .and_then(|user| user.first())
+                            .and_then(json_uid),
                     });
                 }
             } else if cmd == "SUPER_CHAT_MESSAGE" || cmd == "SUPER_CHAT_MESSAGE_JPN" {
@@ -807,6 +826,7 @@ fn decode_bilibili_slice_v2_bounded(
                         id,
                         user: nick,
                         text: clean,
+                        uid: data.get("uid").and_then(json_uid),
                         price,
                         duration_sec,
                         remain_sec: None,
@@ -1403,6 +1423,7 @@ pub fn decode_huya_slice(buf: &[u8], out: &mut Vec<NativeDanmakuItem>) {
         user: nick,
         text: clean,
         color,
+        uid: None,
     });
 }
 
@@ -1485,6 +1506,7 @@ fn decode_huya_uri_v2(
             user: nick,
             text: clean,
             color,
+            uid: None,
         });
         return;
     }
@@ -1543,6 +1565,7 @@ fn decode_huya_uri_v2(
                 id,
                 user,
                 text: clean,
+                uid: None,
                 price,
                 duration_sec: total_sec.or(count_down),
                 remain_sec: count_down.or(total_sec),
@@ -1842,6 +1865,7 @@ pub fn decode_douyin_slice(
             user: nick,
             text: clean,
             color: None,
+            uid: None,
         });
     }
 
@@ -1873,13 +1897,14 @@ mod tests {
 
     #[test]
     fn test_douyu_roundtrip() {
-        let pkt = encode_douyu_stt_bytes("type@=chatmsg/nn@=Uzi@A01/txt@=666@S777/col@=1/");
+        let pkt = encode_douyu_stt_bytes("type@=chatmsg/uid@=123456/nn@=Uzi@A01/txt@=666@S777/col@=1/");
         let mut out = Vec::new();
         decode_douyu_slice(&pkt, &mut out);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].user, "Uzi@01");
         assert_eq!(out[0].text, "666/777");
         assert_eq!(out[0].color.as_deref(), Some("#ff4d4f"));
+        assert_eq!(out[0].uid.as_deref(), Some("123456"));
     }
 
     #[test]
@@ -1906,6 +1931,7 @@ mod tests {
         assert_eq!(out[0].user, "BiliUser");
         assert_eq!(out[0].text, "Hello Rust!");
         assert_eq!(out[0].color.as_deref(), Some("#ff0000"));
+        assert_eq!(out[0].uid.as_deref(), Some("123"));
     }
 
     #[test]
@@ -2022,7 +2048,7 @@ mod tests {
     #[test]
     fn test_superchat_v2_decoders() {
         // 1. Douyu nested comm_chatmsg + voice_trlt
-        let nested_chat = "nn@A=斗鱼老哥@Stxt@A=恭喜夺冠@AS666@Scid@A=9001@S";
+        let nested_chat = "nn@A=斗鱼老哥@Stxt@A=恭喜夺冠@AS666@Scid@A=9001@Suid@A=456@S";
         let comm_pkt = encode_douyu_stt_bytes(&format!(
             "type@=comm_chatmsg/now@=1700000000000/cet@=120/cprice@=3000/chatmsg@={}/",
             nested_chat
@@ -2033,16 +2059,23 @@ mod tests {
         assert_eq!(res_dy.super_chats[0].text, "恭喜夺冠/666");
         assert_eq!(res_dy.super_chats[0].price, Some(30.0));
         assert_eq!(res_dy.super_chats[0].id.as_deref(), Some("douyu:9001"));
+        assert_eq!(res_dy.super_chats[0].uid.as_deref(), Some("456"));
+        let chat_pkt = encode_douyu_stt_bytes("type@=chatmsg/nn@=路人/txt@=弹幕/uid@=123/");
+        assert_eq!(decode_douyu_slice_v2(&chat_pkt).messages[0].uid.as_deref(), Some("123"));
 
         // 2. Bilibili SUPER_CHAT_MESSAGE + DELETE
-        let sc_json = r##"{"cmd":"SUPER_CHAT_MESSAGE","data":{"id":778899,"message":"加油","price":50,"time":120,"start_time":1700000000,"end_time":1700000120,"background_bottom_color":"#2A60B2","user_info":{"uname":"阿B"}}}"##.as_bytes();
+        let sc_json = r##"{"cmd":"SUPER_CHAT_MESSAGE","data":{"id":778899,"uid":789,"message":"加油","price":50,"time":120,"start_time":1700000000,"end_time":1700000120,"background_bottom_color":"#2A60B2","user_info":{"uname":"阿B"}}}"##.as_bytes();
+        let chat_json = br#"{"cmd":"DANMU_MSG","info":[[],"chat",[123,"viewer"]]}"#;
         let del_json = r##"{"cmd":"SUPER_CHAT_MESSAGE_DELETE","data":{"ids":[778899]}}"##.as_bytes();
         let mut bili_buf = encode_bilibili_bytes(5, sc_json);
         bili_buf.extend_from_slice(&encode_bilibili_bytes(5, del_json));
+        bili_buf.extend_from_slice(&encode_bilibili_bytes(5, chat_json));
         let res_bili = decode_bilibili_slice_v2(&bili_buf);
         assert_eq!(res_bili.super_chats.len(), 1);
         assert_eq!(res_bili.super_chats[0].id.as_deref(), Some("bili:778899"));
         assert_eq!(res_bili.super_chats[0].price, Some(50.0));
+        assert_eq!(res_bili.super_chats[0].uid.as_deref(), Some("789"));
+        assert_eq!(res_bili.messages[0].uid.as_deref(), Some("123"));
         assert_eq!(res_bili.deleted_super_chat_ids, vec!["bili:778899"]);
 
         // 3. Huya cmd=22 (HYPushMessageV2: tag 0=groupId, tag 1=List<HYMessageItem(tag 0=uri, tag 1=msg)>)

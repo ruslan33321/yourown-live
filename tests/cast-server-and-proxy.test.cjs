@@ -24,6 +24,38 @@ const {
   getStreamerWatchKey,
 } = require('../dist-electron/shared/watch-stats.js');
 
+test('本人弹幕按平台作者 UID 标记，投屏收到的消息不含本人标记', { timeout: 2000 }, async () => {
+  let desktop;
+  let cast;
+  const received = new Promise((resolve) => {
+    const ready = () => { if (desktop && cast) resolve(); };
+    const manager = new DanmakuManager({
+      emitBatch: (batch) => { desktop = batch; ready(); },
+      emitCastBatch: (_receiver, _room, batch) => { cast = batch; ready(); },
+    });
+    const desktopLease = { leaseId: 'desktop:slot-0', kind: 'desktop', slotIndex: 0 };
+    const castLease = { leaseId: 'cast:room', kind: 'cast', slotIndex: 0, receiverId: 'tv' };
+    const room = {
+      roomKey: 'douyu:123',
+      platform: 'douyu',
+      leases: new Map([[desktopLease.leaseId, desktopLease], [castLease.leaseId, castLease]]),
+    };
+    const sendBatchItem = (authorUid) => manager.enqueueRoom(room, '同一个昵称', '同一句话', undefined, authorUid);
+    manager.setLocalAuthorUid('douyu', '456');
+    manager.setLocalAuthorUid('bilibili', '789');
+    sendBatchItem('456');
+    sendBatchItem('789');
+    sendBatchItem();
+    sendBatchItem(456);
+    manager.setLocalAuthorUid('douyu');
+    sendBatchItem('456');
+  });
+  await received;
+  assert.deepEqual(desktop.map((message) => message.isSelf), [true, undefined, undefined, true, undefined]);
+  assert.equal(cast.length, 5);
+  assert.ok(cast.every((message) => !Object.hasOwn(message, 'isSelf') && !Object.hasOwn(message, 'uid')));
+});
+
 function listenServer(server) {
   return new Promise((resolve, reject) => {
     server.once('error', reject);

@@ -128,6 +128,7 @@ const DEFAULT_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36 Edg/136.0.0.0';
 
 let mainWindow: BrowserWindow | null = null;
+let playerWindowFullscreen: 'active' | 'leaving' | 'reentering' | null = null;
 let tray: Tray | null = null;
 let isBossHidden = false;
 let isQuitting = false;
@@ -155,6 +156,11 @@ const freeWebContentsIds = new Set<number>();
 const mobileWebContentsIds = new Set<number>();
 let authSyncTimer: NodeJS.Timeout | null = null;
 let lastEmittedAuthJson = '';
+const danmakuAuthRevisions = { douyu: 0, bilibili: 0 };
+const DANMAKU_AUTH_COOKIE_NAMES = {
+  douyu: new Set(['acf_auth', 'dy_auth']),
+  bilibili: new Set(['SESSDATA', 'bili_jct']),
+};
 const danmakuManager = new DanmakuManager(
   (batch) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -344,7 +350,11 @@ function cookieDomainMatches(cookieDomain: string | undefined, domainKeyword: st
 
 async function computeAuthStatus(): Promise<AuthStatusMap> {
   const liveSession = session.fromPartition(LIVEHUB_PARTITION);
-  const cookies = await liveSession.cookies.get({});
+  const danmakuRevisions = { ...danmakuAuthRevisions };
+  const [cookies, douyuSendCookies] = await Promise.all([
+    liveSession.cookies.get({}),
+    liveSession.cookies.get({ url: 'https://www.douyu.com' }),
+  ]);
 
   const findCookie = (domainKeyword: string, names: string[]) =>
     cookies.find(
@@ -357,9 +367,14 @@ async function computeAuthStatus(): Promise<AuthStatusMap> {
   const huyaCookie = findCookie('huya.com', ['yyuid', 'udb_uid', 'username']);
   const huyaName = findCookie('huya.com', ['username'])?.value;
   const douyuCookie = findCookie('douyu.com', ['acf_auth', 'dy_auth', 'acf_uid', 'acf_username']);
+  const douyuAuthCookie = findCookie('douyu.com', ['acf_auth', 'dy_auth']);
+  const douyuUid = findCookie('douyu.com', ['acf_uid'])?.value;
   const douyuName = findCookie('douyu.com', ['acf_username', 'acf_uid'])?.value;
   const biliCookie = findCookie('bilibili.com', ['SESSDATA']);
+  const biliCsrf = findCookie('bilibili.com', ['bili_jct']);
   const biliUid = findCookie('bilibili.com', ['DedeUserID'])?.value;
+  danmakuManager.setLocalAuthorUid('douyu', douyuAuthCookie ? douyuUid : undefined);
+  danmakuManager.setLocalAuthorUid('bilibili', biliCookie ? biliUid : undefined);
   const douyinCookie = findCookie('douyin.com', [
     'sessionid',
     'sessionid_ss',
@@ -391,10 +406,18 @@ async function computeAuthStatus(): Promise<AuthStatusMap> {
     douyu: {
       loggedIn: Boolean(douyuCookie),
       accountHint: douyuCookie ? decodeSafe(douyuName) || '已验证' : undefined,
+      danmakuAuth: {
+        ready: douyuSendCookies.some(({ name, value }) => DANMAKU_AUTH_COOKIE_NAMES.douyu.has(name) && Boolean(value)),
+        revision: danmakuRevisions.douyu,
+      },
     },
     bilibili: {
       loggedIn: Boolean(biliCookie),
       accountHint: biliCookie ? (biliUid ? `UID ${biliUid}` : '已验证') : undefined,
+      danmakuAuth: {
+        ready: Boolean(biliCookie && biliCsrf),
+        revision: danmakuRevisions.bilibili,
+      },
     },
     douyin: {
       loggedIn: Boolean(douyinCookie),
@@ -488,7 +511,7 @@ const BLOAT_BLOCK_RE =
 const AUTH_COOKIE_NAMES_BY_PLATFORM: Record<PlatformId, Set<string>> = {
   huya: new Set(['yyuid', 'udb_uid', 'username']),
   douyu: new Set(['acf_auth', 'dy_auth', 'acf_uid', 'acf_username']),
-  bilibili: new Set(['SESSDATA', 'DedeUserID']),
+  bilibili: new Set(['SESSDATA', 'DedeUserID', 'bili_jct']),
   douyin: new Set(['sessionid', 'sessionid_ss', 'sid_tt', 'uid_tt']),
   xiaohongshu: new Set(['web_session']),
 };
@@ -625,6 +648,12 @@ function configureLiveSession(): void {
     else if (cookieDomainMatches(domain, 'douyin.com')) changedPlatform = 'douyin';
     else if (cookieDomainMatches(domain, 'xiaohongshu.com')) changedPlatform = 'xiaohongshu';
     if (changedPlatform && AUTH_COOKIE_NAMES_BY_PLATFORM[changedPlatform].has(cookie.name)) {
+      if (changedPlatform === 'douyu' || changedPlatform === 'bilibili') {
+        if (DANMAKU_AUTH_COOKIE_NAMES[changedPlatform].has(cookie.name)) {
+          danmakuAuthRevisions[changedPlatform] += 1;
+        }
+        danmakuManager.setLocalAuthorUid(changedPlatform);
+      }
       notifyAuthStatusChanged(changedPlatform);
     }
   });
@@ -1286,6 +1315,7 @@ function configureApplicationMenu(): void {
 function createMainWindow(initialState: PersistedState): void {
   const bounds = validateSavedBounds(initialState.settings.windowBounds);
   const startDark = initialState.settings.theme === 'dark';
+  playerWindowFullscreen = null;
 
   mainWindow = new BrowserWindow({
     x: bounds.x,
@@ -1332,9 +1362,15 @@ function createMainWindow(initialState: PersistedState): void {
     }
   });
   mainWindow.on('leave-full-screen', () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('livehub:fullscreen-changed', false);
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (playerWindowFullscreen === 'reentering') {
+      // macOS 的退出动画完成后，再处理播放器发起的下一次全屏。
+      playerWindowFullscreen = 'active';
+      mainWindow.setFullScreen(true);
+      return;
     }
+    playerWindowFullscreen = null;
+    mainWindow.webContents.send('livehub:fullscreen-changed', false);
   });
   mainWindow.on('show', () => {
     syncDanmakuVisibility();
@@ -1910,13 +1946,22 @@ app.whenReady().then(async () => {
     return mainWindow.isAlwaysOnTop();
   });
 
-  ipcMain.handle('livehub:set-window-fullscreen', (_event, flag: boolean) => {
-    if (!mainWindow || mainWindow.isDestroyed()) return false;
-    const next = Boolean(flag);
-    if (mainWindow.isFullScreen() !== next) {
-      mainWindow.setFullScreen(next);
+  ipcMain.handle('livehub:set-player-window-fullscreen', (_event, flag: boolean) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (flag) {
+      if (playerWindowFullscreen === 'leaving') {
+        playerWindowFullscreen = 'reentering';
+      } else if (playerWindowFullscreen === null && !mainWindow.isFullScreen()) {
+        // 只记录播放器发起的窗口全屏，保留用户已经开启的系统全屏。
+        playerWindowFullscreen = 'active';
+        mainWindow.setFullScreen(true);
+      }
+    } else if (playerWindowFullscreen === 'reentering') {
+      playerWindowFullscreen = 'leaving';
+    } else if (playerWindowFullscreen === 'active') {
+      playerWindowFullscreen = 'leaving';
+      mainWindow.setFullScreen(false);
     }
-    return mainWindow.isFullScreen();
   });
 
   ipcMain.handle('livehub:toggle-boss-hide', () => toggleBossMode());
@@ -2484,7 +2529,17 @@ async function resolveShortLiveInput(
 
   ipcMain.handle(
     'livehub:send-danmaku',
-    async (_event, platform: PlatformId, roomId: string, text: string) => {
+    async (event, platform: PlatformId, roomId: string, text: string) => {
+      if (
+        isQuitting ||
+        !mainWindow ||
+        event.sender !== mainWindow.webContents ||
+        event.senderFrame !== event.sender.mainFrame ||
+        typeof roomId !== 'string' ||
+        typeof text !== 'string'
+      ) {
+        return { ok: false, error: '无法发送这条弹幕' };
+      }
       return danmakuManager.sendDanmaku(platform, roomId, text);
     }
   );

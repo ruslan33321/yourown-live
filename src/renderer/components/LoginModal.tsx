@@ -398,7 +398,7 @@ export function LoginModal({
 
             <div className="info-box">
               <div>• 快捷键：`1`~`4` 切对应分屏独听 · `M` 静音当前屏 · `R` 刷新当前屏 · `Tab` 切焦点 · `Esc` 还原临时放大 · 滚轮调音量。</div>
-              <div>• 登录 Cookie 本地持久化在 `persist:livehub`，所有分屏与 B站直连弹幕共享。</div>
+              <div>• 登录状态保存在本机，供各分屏及斗鱼、B站直连发弹幕使用。</div>
               {appInfo && (
                 <div style={{ marginTop: 4, color: 'var(--text-muted)' }}>
                   Electron {appInfo.electron} · Chromium {appInfo.chrome} ·{' '}
