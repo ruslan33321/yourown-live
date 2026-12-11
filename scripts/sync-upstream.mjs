@@ -145,4 +145,6 @@ if (!skipTests) {
 say('done', `pushing ${DEV_BRANCH} to origin`);
 git(['push', 'origin', DEV_BRANCH]);
 console.log(`
-Synced. ${DEV_BRANCH} and main now both point at the latest upstream.`);
+Synced.
+  main      = upstream mirror (${git(['log', '--oneline', '-1', 'main'])})
+  ${DEV_BRANCH} = main + your work (push to origin).`);
