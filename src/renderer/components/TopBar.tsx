@@ -25,6 +25,7 @@ import {
 import { LAYOUT_CONFIGS, PLATFORM_LIST, formatBossKeyShortcut } from '../../shared/platforms';
 import { MAX_STAGE_DOCK_SLOTS, MIN_STAGE_DOCK_SLOTS, clampStageDockCount } from '../../shared/stage-layout';
 import { RECORD_SETTING_DEFAULTS } from '../../shared/recorder-settings';
+import { formatBytes } from '../../shared/recorder';
 import type {
   AppSettings,
   AuthStatusMap,
@@ -49,6 +50,7 @@ interface TopBarProps {
   onToggleVolumeNormalize: () => void;
   onChangeRecordQualityMode: (mode: string) => void;
   onChangeRecordDiskWarnGb: (gb: number) => void;
+  onOpenCacheDir: () => void;
   onChangeRecordDir: (dir: string) => void;
   onChooseRecordingDir: () => void;
   onOpenRecordingDir: () => void;
@@ -136,6 +138,7 @@ export function TopBar({
   onToggleVolumeNormalize,
   onChangeRecordQualityMode,
   onChangeRecordDiskWarnGb,
+  onOpenCacheDir,
   onChangeRecordDir,
   onChooseRecordingDir,
   onOpenRecordingDir,
@@ -162,6 +165,11 @@ export function TopBar({
 }: TopBarProps) {
   const loggedInCount = PLATFORM_LIST.filter((p) => authStatus[p.id]?.loggedIn).length;
   const dockCount = clampStageDockCount(settings.stageDockCount);
+  const [storage, setStorage] = useState<{
+    recordings: { totalBytes: number; fileCount: number };
+    cache: { totalBytes: number };
+  } | null>(null);
+  const [storageLoading, setStorageLoading] = useState(false);
   const [dmMenuOpen, setDmMenuOpen] = useState(false);
   const [prefsOpen, setPrefsOpen] = useState(false);
   const dmPopoverRef = useRef<HTMLDivElement | null>(null);
@@ -175,6 +183,28 @@ export function TopBar({
   const danmakuBlockKeywords = settings.danmakuBlockKeywords ?? [];
   const danmakuShowSuperChat = settings.danmakuShowSuperChat !== false;
   const theme: ThemeMode = settings.theme ?? 'light';
+  // Sizes are measured when the panel opens, not on every render: walking a
+  // recordings folder with thousands of files is not free.
+  useEffect(() => {
+    if (!prefsOpen) return;
+    let cancelled = false;
+    setStorageLoading(true);
+    void window.livehub
+      .getStorageUsage()
+      .then((usage) => {
+        if (!cancelled) setStorage(usage);
+      })
+      .catch(() => {
+        if (!cancelled) setStorage(null);
+      })
+      .finally(() => {
+        if (!cancelled) setStorageLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [prefsOpen]);
+
   const bossKeyShortcut = formatBossKeyShortcut(settings.bossKeyShortcut, window.livehub?.platform);
 
   const areaLabel =
@@ -442,6 +472,35 @@ export function TopBar({
                   <span>在文件管理器中查看已录制的视频</span>
                 </span>
               </button>
+
+              <div className="menu-field-row">
+                <span className="menu-switch-text">
+                  <strong>存储占用</strong>
+                  <span>
+                    {storageLoading
+                      ? '统计中…'
+                      : storage
+                        ? `录制 ${formatBytes(storage.recordings.totalBytes)} · ${storage.recordings.fileCount} 个文件`
+                        : '无法读取'}
+                  </span>
+                </span>
+              </div>
+
+              <div className="menu-field-row">
+                <span className="menu-switch-text">
+                  <strong>应用缓存</strong>
+                  <span>
+                    {storageLoading
+                      ? '统计中…'
+                      : storage
+                        ? formatBytes(storage.cache.totalBytes)
+                        : '无法读取'}
+                  </span>
+                </span>
+                <button type="button" className="menu-select" onClick={onOpenCacheDir}>
+                  打开
+                </button>
+              </div>
             </div>
           )}
         </div>

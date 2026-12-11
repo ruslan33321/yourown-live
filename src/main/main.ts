@@ -68,6 +68,7 @@ import {
   forgetPaneRecording,
   getPaneRecordingInfo,
   getRecordDir,
+  getCacheUsage,
   getRecordDirUsage,
   recoverPendingRecordings,
   setRecordDir,
@@ -2717,6 +2718,18 @@ async function resolveShortLiveInput(
       return null;
     }
     return result.filePaths[0];
+  });
+
+  ipcMain.handle('livehub:storage-usage', async () => {
+    const [recordings, cache] = await Promise.all([getRecordDirUsage(), getCacheUsage()]);
+    return { recordings, cache };
+  });
+
+  ipcMain.handle('livehub:open-cache-dir', async () => {
+    const { dir } = await getCacheUsage();
+    if (!existsSync(dir)) return false;
+    const error = await shell.openPath(dir);
+    return !error;
   });
 
   ipcMain.handle('livehub:recorder-usage', () => {

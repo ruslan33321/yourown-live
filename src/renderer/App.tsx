@@ -1966,6 +1966,9 @@ export function App() {
         onChangeRecordQualityMode={(mode) =>
           setSettings((prev) => applyRecordSetting(prev, { key: 'recordQualityMode', value: mode }))
         }
+        onOpenCacheDir={() => {
+          void window.livehub.openCacheDir();
+        }}
         onChangeRecordDir={(dir) =>
           setSettings((prev) => applyRecordSetting(prev, { key: 'recordDir', value: dir }))
         }

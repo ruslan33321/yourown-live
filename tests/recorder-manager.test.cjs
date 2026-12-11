@@ -235,6 +235,42 @@ test('SplitGrid forwards the recording settings to every pane', () => {
   );
 });
 
+test('byte sizes are formatted for humans', () => {
+  const { formatBytes } = require('../dist-electron/shared/recorder.js');
+  assert.equal(formatBytes(0), '0 B');
+  assert.equal(formatBytes(999), '999 B');
+  assert.equal(formatBytes(1024), '1.0 KB');
+  assert.equal(formatBytes(1536), '1.5 KB');
+  assert.equal(formatBytes(5.8 * 1024 ** 2), '5.8 MB');
+  assert.equal(formatBytes(12.3 * 1024 ** 3), '12.3 GB');
+  // Negative or NaN must not produce "NaN GB" in the UI.
+  assert.equal(formatBytes(-1), '0 B');
+  assert.equal(formatBytes(Number.NaN), '0 B');
+});
+
+test('the cache directories are enumerated by name', () => {
+  const src = require('node:fs').readFileSync('src/main/recorder-manager.ts', 'utf8');
+  // Electron's cache folders are well-known names under userData; summing them
+  // gives the number shown next to the recordings' size.
+  for (const dir of ['Cache', 'Code Cache', 'GPUCache', 'GraphiteDawnCache']) {
+    assert.ok(src.includes("'" + dir + "'"), 'missing cache directory: ' + dir);
+  }
+  assert.ok(
+    /export async function getCacheUsage/.test(src),
+    'missing getCacheUsage()'
+  );
+});
+
+test('both sizes can be opened from the settings panel', () => {
+  const preload = require('node:fs').readFileSync('src/main/preload.ts', 'utf8');
+  assert.ok(
+    preload.includes('openCacheDir'),
+    'preload must expose openCacheDir next to openRecordingDir'
+  );
+  const types = require('node:fs').readFileSync('src/shared/types.ts', 'utf8');
+  assert.ok(types.includes('getStorageUsage'), 'the API type needs getStorageUsage');
+});
+
 test('recording is refused when free space is below the warning threshold', () => {
   const { assessDiskSpace } = require('../dist-electron/main/recorder-manager.js');
 

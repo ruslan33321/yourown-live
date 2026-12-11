@@ -85,6 +85,8 @@ const api: LiveHubAPI = {
     ipcRenderer.invoke('livehub:recorder-await', paneUid, timeoutMs),
   getRecordingInfo: (paneUid: string) => ipcRenderer.invoke('livehub:recorder-info', paneUid),
   openRecordingDir: () => ipcRenderer.invoke('livehub:recorder-open-dir'),
+  getStorageUsage: () => ipcRenderer.invoke('livehub:storage-usage'),
+  openCacheDir: () => ipcRenderer.invoke('livehub:open-cache-dir'),
   chooseRecordingDir: () => ipcRenderer.invoke('livehub:recorder-choose-dir'),
   setSidebarShortcut: (shortcut: string) =>
     ipcRenderer.invoke('livehub:set-sidebar-shortcut', shortcut),

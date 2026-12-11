@@ -678,6 +678,12 @@ export interface LiveHubAPI {
   ) => Promise<RecordingStopResult | null>;
   getRecordingInfo: (paneUid: string) => Promise<RecordingInfo | null>;
   openRecordingDir: () => Promise<boolean>;
+  /** Recordings and cache sizes, for the settings panel. */
+  getStorageUsage: () => Promise<{
+    recordings: { dir: string; totalBytes: number; fileCount: number };
+    cache: { dir: string; totalBytes: number };
+  }>;
+  openCacheDir: () => Promise<boolean>;
   /** Opens a folder picker; resolves to null when the user cancels. */
   chooseRecordingDir: () => Promise<string | null>;
   setSidebarShortcut: (shortcut: string) => Promise<{ ok: boolean; error?: string }>;

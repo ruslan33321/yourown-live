@@ -356,6 +356,56 @@ export async function getRecordDirUsage(): Promise<{ dir: string; totalBytes: nu
   return { dir, totalBytes, fileCount };
 }
 
+/**
+ * Cache directories Electron maintains under userData. Their names are part of
+ * Chromium's on-disk layout, not this app's choice.
+ */
+const CACHE_DIR_NAMES = [
+  'Cache',
+  'Code Cache',
+  'GPUCache',
+  'GraphiteDawnCache',
+  'DawnGraphiteCache',
+  'DawnWebGPUCache',
+  'GPUPersistentCache',
+] as const;
+
+/** Recursively totals the bytes under `dir`; unreadable entries count as 0. */
+async function directorySize(dir: string): Promise<number> {
+  const { readdir, stat } = await import('node:fs/promises');
+  let total = 0;
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  for (const entry of entries) {
+    const child = path.join(dir, entry.name);
+    try {
+      total += entry.isDirectory() ? await directorySize(child) : (await stat(child)).size;
+    } catch {
+      // Skip what we cannot read; the total is a lower bound.
+    }
+  }
+  return total;
+}
+
+/**
+ * Size of the app's own caches plus the directory holding them.
+ *
+ * Only Electron's cache folders are counted: settings, login state and the
+ * recordings themselves live elsewhere and must not be reported as "cache".
+ */
+export async function getCacheUsage(): Promise<{ dir: string; totalBytes: number }> {
+  const dir = app.getPath('userData');
+  let totalBytes = 0;
+  for (const name of CACHE_DIR_NAMES) {
+    totalBytes += await directorySize(path.join(dir, name));
+  }
+  return { dir, totalBytes };
+}
+
 /** Promotes leftover part files left by a crash. */
 export function recoverPendingRecordings(): PendingRecording[] {
   const native = getNativeCore();

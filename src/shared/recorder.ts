@@ -5,6 +5,25 @@
  * the renderer imports it under `nodeIntegration: false`.
  */
 
+/**
+ * Formats a byte count for display, e.g. "12.3 GB".
+ *
+ * Non-finite or negative input reads as "0 B" so a failed measurement never
+ * shows up as "NaN GB".
+ */
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${Math.floor(bytes)} B`;
+  const units = ['KB', 'MB', 'GB', 'TB'] as const;
+  let value = bytes / 1024;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value.toFixed(1)} ${units[unit]}`;
+}
+
 /** Extension for finished recordings; the in-progress marker is `__rec.part`. */
 export const RECORD_FILE_SUFFIX = '.mp4';
 
