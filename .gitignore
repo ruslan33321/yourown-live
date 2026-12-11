@@ -30,3 +30,5 @@ Thumbs.db
 
 # Local agent notes
 .workbuddy/
+# Research write-ups are working notes, not part of the shipped repo.
+docs/research/
