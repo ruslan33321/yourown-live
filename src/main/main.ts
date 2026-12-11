@@ -32,6 +32,7 @@ import {
   isValidXiaohongshuRoomId,
   parseLiveInput,
   PLATFORMS,
+  defaultSidebarShortcut,
   resolveBossKeyShortcut,
   SAMPLE_CHANNELS,
   sanitizeXiaohongshuLiveRoomUrl,
@@ -1897,8 +1898,15 @@ app.whenReady().then(async () => {
   currentBossShortcut = resolveBossKeyShortcut(initialState.settings.bossKeyShortcut);
   registerBossShortcut(currentBossShortcut);
 
-  if (initialState.settings.sidebarShortcut) {
-    registerSidebarShortcut(initialState.settings.sidebarShortcut);
+  // Defaults differ per platform (Command vs Control); an explicitly empty
+  // string means the user turned the shortcut off, so only a missing value
+  // falls back to the default.
+  const configuredSidebarShortcut =
+    initialState.settings.sidebarShortcut === undefined
+      ? defaultSidebarShortcut(process.platform)
+      : initialState.settings.sidebarShortcut;
+  if (configuredSidebarShortcut) {
+    registerSidebarShortcut(configuredSidebarShortcut);
   }
 
   castServer = new CastServer({
@@ -2640,9 +2648,31 @@ async function resolveShortLiveInput(
     }
   });
 
-  ipcMain.handle('livehub:set-sidebar-shortcut', (_event, shortcut: string) =>
-    registerSidebarShortcut(shortcut)
-  );
+  ipcMain.handle('livehub:set-sidebar-shortcut', async (_event, shortcut: string) => {
+    const result = registerSidebarShortcut(shortcut);
+    if (result.ok) {
+      // Persist here rather than relying on the renderer's debounced save:
+      // a restart before that flush would leave the accelerator unregistered
+      // while the UI still showed it as configured.
+      try {
+        const current = stateAuthority?.getState() ?? lastSavedState;
+        if (current) {
+          const next = {
+            ...current,
+            settings: {
+              ...current.settings,
+              sidebarShortcut: shortcut.trim() || undefined,
+            },
+          };
+          lastSavedState = next;
+          await writeAuthoritativeStateToDisk(next);
+        }
+      } catch {
+        // Registration succeeded; persistence failure must not disable the key.
+      }
+    }
+    return result;
+  });
 
   ipcMain.handle('livehub:recorder-choose-dir', async () => {
     const options = {

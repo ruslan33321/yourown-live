@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { PanelLeftOpen, ShieldCheck, Tv } from 'lucide-react';
+import { PanelLeftClose, PanelLeftOpen, ShieldCheck, Tv } from 'lucide-react';
 import { applyCastRemoteCommandToSettings } from '../shared/cast-command';
 import { ensurePaneUids } from '../shared/pane-identity';
 import {
@@ -1770,24 +1770,28 @@ export function App() {
       )}
 
       {/*
-        A collapsed sidebar leaves no visible affordance to bring it back, and
-        the top-left toggle is easy to miss while watching. This hotzone sits in
-        the video area's bottom-left corner, invisible until hovered.
+        Sidebar toggle pinned to the bottom-left of the video area.
+        Hidden until hovered so it never competes with the picture. When the
+        sidebar is open it sits to its right; when collapsed nothing is in the
+        way, so it moves to the window edge.
       */}
-      {settings.sidebarCollapsed && (
-        <div className="sidebar-hotzone-region">
-          <button
-            type="button"
-            className="sidebar-hotzone"
-            onClick={() => setSettings((prev) => ({ ...prev, sidebarCollapsed: false }))}
-            title="展开主播管理栏"
-            aria-label="展开主播管理栏"
-          >
-            <PanelLeftOpen size={16} />
-            <span>主播栏</span>
-          </button>
-        </div>
-      )}
+      <div
+        className={`sidebar-hotzone-region ${settings.sidebarCollapsed ? 'is-collapsed' : ''}`}
+      >
+        <button
+          type="button"
+          className="sidebar-hotzone"
+          onClick={() =>
+            setSettings((prev) => ({ ...prev, sidebarCollapsed: !prev.sidebarCollapsed }))
+          }
+          title={settings.sidebarCollapsed ? '展开主播管理栏' : '收起主播管理栏'}
+          aria-label={settings.sidebarCollapsed ? '展开主播管理栏' : '收起主播管理栏'}
+          aria-expanded={!settings.sidebarCollapsed}
+        >
+          {settings.sidebarCollapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
+          <span>{settings.sidebarCollapsed ? '主播栏' : '收起'}</span>
+        </button>
+      </div>
 
       <TopBar
         settings={settings}

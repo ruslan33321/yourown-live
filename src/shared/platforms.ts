@@ -263,6 +263,34 @@ export function resolveBossKeyShortcut(shortcut: unknown): string {
   return DEFAULT_BOSS_KEY_SHORTCUT;
 }
 
+/**
+ * Suggested sidebar-toggle accelerator for a platform.
+ *
+ * macOS users reach for Command, Windows/Linux users for Control; shipping one
+ * string for both means the hint never matches the key people actually press.
+ */
+export function defaultSidebarShortcut(_platform?: NodeJS.Platform): string {
+  // Alt+S on both: it matches the boss key's Alt-style shape, and avoids
+  // Command+Shift+B / Control+Shift+B which browsers and editors commonly claim.
+  return 'Alt+S';
+}
+
+/**
+ * Turns an accelerator into the label to show in the UI.
+ *
+ * Electron accepts both `Command` and `Super` on macOS and both `Alt` and
+ * `Option`; store the portable spelling and display the platform's own wording.
+ */
+export function formatSidebarShortcut(
+  shortcut: string | undefined,
+  platform?: NodeJS.Platform
+): string {
+  const value = (shortcut ?? '').trim();
+  if (!value) return '';
+  if (platform !== 'darwin') return value;
+  return value.replace(/\bAlt(?=\s*\+)/gi, 'Option').replace(/\b(Super|CommandOrControl)(?=\s*\+)/gi, 'Command').replace(/\bControl(?=\s*\+)/gi, 'Command');
+}
+
 export function formatBossKeyShortcut(shortcut: unknown, platform?: NodeJS.Platform): string {
   const accelerator = resolveBossKeyShortcut(shortcut);
   return platform === 'darwin' ? accelerator.replace(/\bAlt(?=\s*\+)/gi, 'Option') : accelerator;

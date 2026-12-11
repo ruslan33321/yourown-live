@@ -217,10 +217,38 @@ test('a bottom-left hotzone expands the collapsed sidebar', () => {
 
   const app = require('node:fs').readFileSync('src/renderer/App.tsx', 'utf8');
   assert.ok(app.includes('sidebar-hotzone-region'), 'App must render the hotzone');
+  // Rendered in BOTH states: collapsing is also done from this corner, so the
+  // control must not disappear exactly when the user wants to re-open.
   assert.ok(
-    /settings\.sidebarCollapsed && /.test(app),
-    'hotzone should only render while the sidebar is collapsed'
+    !/\{settings\.sidebarCollapsed && \(\s*<div className="sidebar-hotzone-region"/.test(app),
+    'hotzone must not be gated on the collapsed state'
   );
+  assert.ok(
+    /sidebarCollapsed \? <PanelLeftOpen/.test(app),
+    'icon should reflect the current state'
+  );
+  // Open sidebar would sit on top of the button without this offset.
+  assert.ok(
+    /left: calc\(var\(--sidebar-w\) \+ 16px\)/.test(css),
+    'hotzone must clear the sidebar when it is open'
+  );
+});
+
+test('sidebar shortcut defaults differ per platform', () => {
+  const { defaultSidebarShortcut, formatSidebarShortcut } = require(
+    '../dist-electron/shared/platforms.js'
+  );
+  // One default for every platform: Alt-style keys are not claimed by the
+  // system the way Command+Shift+B is on macOS.
+  assert.equal(defaultSidebarShortcut('darwin'), 'Alt+S');
+  assert.equal(defaultSidebarShortcut('win32'), 'Alt+S');
+  assert.equal(defaultSidebarShortcut('linux'), 'Alt+S');
+
+  assert.equal(formatSidebarShortcut('Alt+X', 'darwin'), 'Option+X');
+  assert.equal(formatSidebarShortcut('Alt+X', 'win32'), 'Alt+X');
+  assert.equal(formatSidebarShortcut('Super+Shift+B', 'darwin'), 'Command+Shift+B');
+  assert.equal(formatSidebarShortcut('', 'darwin'), '');
+  assert.equal(formatSidebarShortcut(undefined, 'win32'), '');
 });
 
 test('sidebar toggle has a configurable shortcut', () => {

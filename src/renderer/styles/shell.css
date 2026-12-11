@@ -424,19 +424,34 @@ html[data-theme='dark'] .layout-pill.active {
  * revealed when the pointer enters that corner region. Nothing is painted over
  * the video until the user reaches for it.
  */
+/*
+ * Anchored to the video area, not the window.
+ *
+ * .app-shell has no padding, but .workspace does (0 8px 8px) and it sits below
+ * the topbar. Offsetting by the same 8px keeps the button inside the picture;
+ * anchoring at bottom:0 previously pushed it onto the window frame, and an
+ * 8px bottom offset still let it hang 4px past the pane's bottom edge.
+ */
 .sidebar-hotzone-region {
   position: absolute;
-  left: 0;
-  bottom: 0;
+  /* Clears the open sidebar (--sidebar-w) plus the workspace padding. */
+  left: calc(var(--sidebar-w) + 16px);
+  bottom: 16px;
   width: 132px;
   height: 96px;
   z-index: 60;
+  transition: left var(--dur-slow) var(--spring);
+}
+
+/* Collapsed: nothing occupies the left edge, so the toggle moves there. */
+.sidebar-hotzone-region.is-collapsed {
+  left: 16px;
 }
 
 .sidebar-hotzone {
   position: absolute;
-  left: 10px;
-  bottom: 10px;
+  left: 0;
+  bottom: 0;
   display: inline-flex;
   align-items: center;
   gap: 6px;

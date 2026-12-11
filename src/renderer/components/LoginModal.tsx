@@ -16,6 +16,8 @@ import {
   DEFAULT_BOSS_KEY_SHORTCUT,
   PLATFORM_LIST,
   formatBossKeyShortcut,
+  formatSidebarShortcut,
+  defaultSidebarShortcut,
   parseBackupChannels,
 } from '../../shared/platforms';
 import type {
@@ -79,7 +81,7 @@ export function LoginModal({
   const [activeTab, setActiveTab] = useState<ModalTab>('auth');
   const [shortcutInput, setShortcutInput] = useState(shortcutLabel);
   const [sidebarShortcutInput, setSidebarShortcutInput] = useState(
-    sidebarShortcut ?? ''
+    formatSidebarShortcut(sidebarShortcut, platform)
   );
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
@@ -88,8 +90,8 @@ export function LoginModal({
   }, [shortcutLabel]);
 
   useEffect(() => {
-    setSidebarShortcutInput(sidebarShortcut ?? '');
-  }, [sidebarShortcut]);
+    setSidebarShortcutInput(formatSidebarShortcut(sidebarShortcut, platform));
+  }, [sidebarShortcut, platform]);
   const [logs, setLogs] = useState<DiagnosticLogEntry[]>([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [appInfo, setAppInfo] = useState<{
@@ -146,11 +148,18 @@ export function LoginModal({
 
   const handleSaveSidebarShortcut = async () => {
     const trimmed = sidebarShortcutInput.trim();
+    // Users type the key they see on their keyboard (Option / Command on macOS);
+    // Electron's portable spelling for those is Alt / Super.
     const accelerator =
-      platform === 'darwin' ? trimmed.replace(/\bOption(?=\s*\+)/gi, 'Alt') : trimmed;
+      platform === 'darwin'
+        ? trimmed
+            .replace(/\bOption(?=\s*\+)/gi, 'Alt')
+            .replace(/\b(Command|Cmd|Super)(?=\s*\+)/gi, 'Super')
+        : trimmed;
     const res = await onUpdateSidebarShortcut(accelerator);
     if (res.ok) {
-      setStatusMsg(accelerator ? `主播栏快捷键已更新为 ${accelerator}` : '主播栏快捷键已禁用');
+      const label = formatSidebarShortcut(accelerator, platform);
+      setStatusMsg(label ? `主播栏快捷键已更新为 ${label}` : '主播栏快捷键已禁用');
     } else {
       setStatusMsg(res.error || '更新失败');
     }
@@ -361,7 +370,7 @@ export function LoginModal({
                 className="text-input"
                 value={sidebarShortcutInput}
                 onChange={(e) => setSidebarShortcutInput(e.target.value)}
-                placeholder="留空禁用，例如 Ctrl+B"
+                placeholder={`留空禁用，例如 ${formatSidebarShortcut(defaultSidebarShortcut(platform), platform)}`}
               />
               <button className="primary-btn" onClick={() => void handleSaveSidebarShortcut()}>
                 应用
