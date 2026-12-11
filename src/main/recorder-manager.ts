@@ -62,14 +62,20 @@ export async function collectCookiesForUrl(url: string): Promise<string> {
     return '';
   }
 
-  // Match the registrable domain and its subdomains (live.douyin.com -> douyin.com).
-  const parts = host.split('.');
-  const domain = parts.length > 2 ? parts.slice(-2).join('.') : host;
-
   try {
     const liveSession = session.fromPartition(LIVEHUB_PARTITION);
-    const cookies = await liveSession.cookies.get({ domain });
-    return cookies.map((c) => `${c.name}=${c.value}`).join('; ');
+    // Fetch by URL and keep only cookies whose domain actually covers this
+    // host. Taking the last two labels (`a.co.uk` -> `co.uk`) would ask the
+    // cookie jar for a public suffix and send unrelated sites' cookies to the
+    // stream server.
+    const cookies = await liveSession.cookies.get({ url });
+    const hostLower = host.toLowerCase();
+    const scoped = cookies.filter((c) => {
+      const raw = (c.domain ?? '').replace(/^\./, '').toLowerCase();
+      if (!raw) return true; // host-only cookie already scoped by the query
+      return hostLower === raw || hostLower.endsWith(`.${raw}`);
+    });
+    return scoped.map((c) => `${c.name}=${c.value}`).join('; ');
   } catch {
     return '';
   }

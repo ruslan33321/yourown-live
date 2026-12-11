@@ -166,6 +166,26 @@ test('toPartFileName replaces the mp4 suffix with the marker', () => {
   );
 });
 
+test('cookie collection never widens to a public suffix', () => {
+  const src = require('node:fs').readFileSync('src/main/recorder-manager.ts', 'utf8');
+  // The old implementation derived the cookie domain from the last two labels,
+  // so a host like a.co.uk asked for domain "co.uk" and picked up every
+  // unrelated .co.uk cookie before sending them to the stream server.
+  assert.ok(
+    !/parts\.slice\(-2\)/.test(src),
+    'must not derive a cookie domain by taking the last two labels'
+  );
+  assert.ok(
+    /cookies\.get\(\{ url \}\)/.test(src),
+    'cookies should be queried by url so the jar applies its own domain rules'
+  );
+  // And whatever the jar returns must be re-checked against the host.
+  assert.ok(
+    /hostLower\.endsWith/.test(src),
+    'cookies must be filtered to domains that actually cover the host'
+  );
+});
+
 test('part marker has a single source on the TS side', () => {
   const shared = require('node:fs').readFileSync('src/shared/recorder.ts', 'utf8');
   assert.ok(shared.includes("RECORD_PART_MARKER = '__rec.part'"), 'marker constant missing');
