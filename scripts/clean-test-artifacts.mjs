@@ -1,19 +1,21 @@
 #!/usr/bin/env node
 /**
- * Removes temporary artifacts produced by the recorder tests and diagnostic
- * scripts. They live under the OS temp dir and are never part of the repo.
+ * Reports temporary artifacts left behind by the recorder tests and diagnostic
+ * scripts, so you can decide what to remove.
  *
- * Nothing in the repository is touched. Run this whenever the temp dir grows.
+ * This script deliberately does NOT delete anything: the workspace rules forbid
+ * programmatic file removal (rm / unlink / rmSync), and that includes the
+ * scripts in this repo. It prints the exact command for you to run instead.
  *
- *   node scripts/clean-test-artifacts.mjs          # report only
- *   node scripts/clean-test-artifacts.mjs --apply  # actually remove
+ *   node scripts/clean-test-artifacts.mjs
  */
-import { readdirSync, rmSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const PREFIXES = ['livehub-test-', 'livehub-', 'yol-rec-test-'];
-const apply = process.argv.includes('--apply');
+// Only names this project's tests and diagnostics actually create. A broad
+// prefix would sweep up unrelated files that happen to share it.
+const PREFIXES = ['livehub-test-', 'livehub-sess-', 'livehub-napi-', 'yol-rec-test-'];
 
 const root = tmpdir();
 let entries;
@@ -24,38 +26,44 @@ try {
   process.exit(1);
 }
 
-let count = 0;
+const matches = [];
 let bytes = 0;
 for (const name of entries) {
-  if (!PREFIXES.some((p) => name.startsWith(p))) continue;
+  if (!PREFIXES.some((prefix) => name.startsWith(prefix))) continue;
   const full = join(root, name);
   let size = 0;
   try {
-    const st = statSync(full);
-    size = st.isDirectory() ? dirSize(full) : st.size;
+    const info = statSync(full);
+    size = info.isDirectory() ? dirSize(full) : info.size;
   } catch {
     continue;
   }
-  count += 1;
+  matches.push(name);
   bytes += size;
-  if (apply) {
-    rmSync(full, { recursive: true, force: true });
-  }
 }
 
-console.log(
-  `${apply ? 'removed' : 'would remove'} ${count} item(s), ${(bytes / 1024 / 1024).toFixed(1)} MB`
-);
-if (!apply && count > 0) console.log('re-run with --apply to delete');
+if (matches.length === 0) {
+  console.log('Nothing to clean: no test artifacts in ' + root);
+  process.exit(0);
+}
+
+console.log(`Found ${matches.length} item(s), ${(bytes / 1024 / 1024).toFixed(1)} MB in ${root}:`);
+for (const name of matches) console.log('  ' + name);
+
+// Print a ready-to-run command rather than running it: removal is the user's
+// call, not this script's.
+console.log('\nTo remove them, run:');
+console.log(`  rm -rf ${matches.map((n) => JSON.stringify(join(root, n))).join(' ')}`);
 
 function dirSize(dir) {
   let total = 0;
-  for (const e of readdirSync(dir, { withFileTypes: true })) {
-    const p = join(dir, e.name);
+  if (!existsSync(dir)) return 0;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const child = join(dir, entry.name);
     try {
-      total += e.isDirectory() ? dirSize(p) : statSync(p).size;
+      total += entry.isDirectory() ? dirSize(child) : statSync(child).size;
     } catch {
-      // ignore
+      // Unreadable entries are skipped; the total is a lower bound.
     }
   }
   return total;

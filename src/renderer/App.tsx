@@ -49,7 +49,7 @@ import type {
   SplitRatios,
   ThemeMode,
 } from '../shared/types';
-import { applyRecordSetting } from '../shared/recorder-settings';
+import { applyRecordSetting, RECORD_SETTING_DEFAULTS } from '../shared/recorder-settings';
 import { CastModal } from './components/CastModal';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { LoginModal } from './components/LoginModal';
@@ -801,7 +801,7 @@ export function App() {
       window.livehub.openRecordingDir(),
       window.livehub.getRecordDirUsage(),
     ]);
-    const limitGb = settings.recordDiskWarnGb ?? 20;
+    const limitGb = settings.recordDiskWarnGb ?? RECORD_SETTING_DEFAULTS.recordDiskWarnGb;
     const usedGb = usage.totalBytes / (1024 * 1024 * 1024);
     if (usage.fileCount > 0 && usedGb >= limitGb) {
       setRecordingStorageNotice(

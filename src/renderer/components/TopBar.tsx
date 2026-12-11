@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { LAYOUT_CONFIGS, PLATFORM_LIST, formatBossKeyShortcut } from '../../shared/platforms';
 import { MAX_STAGE_DOCK_SLOTS, MIN_STAGE_DOCK_SLOTS, clampStageDockCount } from '../../shared/stage-layout';
+import { RECORD_SETTING_DEFAULTS } from '../../shared/recorder-settings';
 import type {
   AppSettings,
   AuthStatusMap,
@@ -401,7 +402,7 @@ export function TopBar({
                   type="number"
                   min={1}
                   step={1}
-                  value={settings.recordDiskWarnGb ?? 20}
+                  value={settings.recordDiskWarnGb ?? RECORD_SETTING_DEFAULTS.recordDiskWarnGb}
                   onChange={(e) => onChangeRecordDiskWarnGb(Number(e.target.value))}
                   aria-label="录制目录占用提醒阈值（GB）"
                 />

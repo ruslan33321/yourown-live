@@ -114,14 +114,27 @@ test('LivePane renders a recording toggle', () => {
 
 test('quality is locked while recording', () => {
   const src = require('node:fs').readFileSync('src/renderer/components/LivePane.tsx', 'utf8');
-  assert.ok(src.includes('画质已锁定'), 'missing locked-quality hint');
+  // Match the guard itself, not just a phrase that could live in a comment:
+  // the picker handler must test the recording state and bail out.
+  const handler = src.slice(src.indexOf('const handleSelectQuality'));
+  const guard = handler.slice(0, handler.indexOf('const chosen'));
+  assert.ok(
+    /if \(recording\.active\)\s*\{[^}]*return;/.test(guard),
+    'handleSelectQuality must return early while a take is running'
+  );
 });
 
 test('recording stops when the stream source becomes HLS', () => {
   const src = require('node:fs').readFileSync('src/renderer/components/LivePane.tsx', 'utf8');
+  // The stop path must actually call stopPaneRecording, not merely mention HLS.
+  const idx = src.indexOf('当前源已切换为 HLS');
+  assert.ok(idx > 0, 'HLS downgrade needs a message');
+  const line = src.slice(src.lastIndexOf('\n', idx), src.indexOf('\n', idx));
+  // Either the raw IPC call or the pane-level wrapper is fine; what matters is
+  // that the branch actually stops the take rather than only reporting it.
   assert.ok(
-    src.includes('HLS') && src.includes('录制已停止'),
-    'HLS downgrade must stop recording with an explicit message'
+    /stop(Pane)?Recording/.test(line),
+    'the HLS branch must stop the take, not just report it: ' + line.trim()
   );
 });
 
