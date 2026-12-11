@@ -92,6 +92,28 @@ node scripts/clean-test-artifacts.mjs --apply  # 实际清理（只动系统临�
 - `scripts/diag-douyu-signer.mjs` — 复现斗鱼签名链路（斗鱼改接口时先跑这个）
 - `scripts/diag-recording.mjs` — 录制端到端诊断，产出的 mp4 可直接用 ffprobe 检查
 
+## UI 自动化测试
+
+界面上改完不能只跑 `node --test`（那只验证源码里的字符串），真正验证交互要跑真实 app：
+
+```bash
+# 1. 构建并带远程调试端口启动
+pnpm build
+./node_modules/electron/dist/Electron.app/Contents/MacOS/Electron . --remote-debugging-port=9333 &
+
+# 2. 取出 ws 地址
+WS=$(curl -s http://127.0.0.1:9333/json/list | grep -o '"webSocketDebuggerUrl": "[^"]*"' | head -1 | sed 's/.*: "\(.*\)"/\1/')
+
+# 3. 跑对应测试
+node scripts/test-hotzone-ui.mjs "$WS"     # 左下角热区：默认隐藏、悬停淡入、点击展开
+node scripts/test-shortcut-ui.mjs "$WS"    # 主播栏快捷键：注册、监听、禁用、非法值拒绝
+```
+
+**注意测试的状态隔离**：热区由悬停触发，跑测试前要把鼠标移开，否则"默认不可见"会误报失败。
+脚本已内置这一步，自己写新用例时也要注意。
+
+**CDP 测不了的**：系统级全局快捷键的实际按键（`globalShortcut` 由 OS 捕获，不经渲染进程）。
+
 ## 文件操作约束
 
 遵循工作区根目录 `AGENTS.md`：**严禁删除文件**。需要清理临时文件时先取得人工确认。
