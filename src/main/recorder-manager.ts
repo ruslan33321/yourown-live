@@ -11,6 +11,7 @@ import { getNativeCore } from './native-core';
 import {
   buildRecordingFileName,
   resolveRecordDir,
+  toPartFileName,
 } from '../shared/recorder';
 import type {
   PlatformId,
@@ -79,7 +80,7 @@ function uniqueTarget(dir: string, fileName: string): { fileName: string; filePa
   for (let n = 1; n < 1000; n += 1) {
     const candidate = n === 1 ? `${stem}.mp4` : `${stem}_${n}.mp4`;
     const full = path.join(dir, candidate);
-    const partFull = path.join(dir, `${candidate.slice(0, -4)}__rec.part`);
+    const partFull = path.join(dir, toPartFileName(candidate));
     if (!existsSync(full) && !existsSync(partFull)) {
       return { fileName: candidate, filePath: full };
     }

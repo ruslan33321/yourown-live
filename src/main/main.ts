@@ -4,6 +4,7 @@ import {
   clipboard,
   ClipboardItem,
   globalShortcut,
+  dialog,
   ipcMain,
   Menu,
   nativeImage,
@@ -2538,6 +2539,21 @@ async function resolveShortLiveInput(
     } catch {
       return false;
     }
+  });
+
+  ipcMain.handle('livehub:recorder-choose-dir', async () => {
+    const options = {
+      title: '选择录制保存目录',
+      properties: ['openDirectory', 'createDirectory'] as const,
+      defaultPath: getRecordDir(),
+    };
+    const result = mainWindow
+      ? await dialog.showOpenDialog(mainWindow, { ...options, properties: [...options.properties] })
+      : await dialog.showOpenDialog({ ...options, properties: [...options.properties] });
+    if (result.canceled || result.filePaths.length === 0) {
+      return null;
+    }
+    return result.filePaths[0];
   });
 
   ipcMain.handle('livehub:recorder-usage', () => {

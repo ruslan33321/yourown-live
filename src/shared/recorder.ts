@@ -8,6 +8,21 @@
 /** Extension for finished recordings; the in-progress marker is `__rec.part`. */
 export const RECORD_FILE_SUFFIX = '.mp4';
 
+/**
+ * Suffix of an in-progress recording. Must stay identical to
+ * `PART_MARKER` in crates/livehub-core/src/recorder/session.rs — the Rust side
+ * writes these names and the recovery scan matches on them.
+ */
+export const RECORD_PART_MARKER = '__rec.part';
+
+/** Builds the in-progress file name for a final file name. */
+export function toPartFileName(finalName: string): string {
+  const stem = finalName.endsWith(RECORD_FILE_SUFFIX)
+    ? finalName.slice(0, -RECORD_FILE_SUFFIX.length)
+    : finalName;
+  return `${stem}${RECORD_PART_MARKER}`;
+}
+
 /** Fallback title when a stream has no usable name. */
 export const UNNAMED_FALLBACK = '未命名';
 

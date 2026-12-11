@@ -85,6 +85,7 @@ const api: LiveHubAPI = {
     ipcRenderer.invoke('livehub:recorder-await', paneUid, timeoutMs),
   getRecordingInfo: (paneUid: string) => ipcRenderer.invoke('livehub:recorder-info', paneUid),
   openRecordingDir: () => ipcRenderer.invoke('livehub:recorder-open-dir'),
+  chooseRecordingDir: () => ipcRenderer.invoke('livehub:recorder-choose-dir'),
   recoverPendingRecordings: () => ipcRenderer.invoke('livehub:recorder-recover'),
   getRecordDirUsage: () => ipcRenderer.invoke('livehub:recorder-usage'),
   getDiagnostics: () => ipcRenderer.invoke('livehub:get-diagnostics'),

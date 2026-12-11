@@ -1776,6 +1776,16 @@ export function App() {
         onChangeRecordQualityMode={(mode) =>
           setSettings((prev) => applyRecordSetting(prev, { key: 'recordQualityMode', value: mode }))
         }
+        onChangeRecordDir={(dir) =>
+          setSettings((prev) => applyRecordSetting(prev, { key: 'recordDir', value: dir }))
+        }
+        onChooseRecordingDir={() =>
+          void window.livehub.chooseRecordingDir().then((dir) => {
+            if (dir) {
+              setSettings((prev) => applyRecordSetting(prev, { key: 'recordDir', value: dir }));
+            }
+          })
+        }
         onChangeRecordDiskWarnGb={(gb) =>
           setSettings((prev) => applyRecordSetting(prev, { key: 'recordDiskWarnGb', value: gb }))
         }

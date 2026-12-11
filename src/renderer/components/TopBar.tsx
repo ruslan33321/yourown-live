@@ -46,6 +46,8 @@ interface TopBarProps {
   onToggleVolumeNormalize: () => void;
   onChangeRecordQualityMode: (mode: string) => void;
   onChangeRecordDiskWarnGb: (gb: number) => void;
+  onChangeRecordDir: (dir: string) => void;
+  onChooseRecordingDir: () => void;
   onOpenRecordingDir: () => void;
   onToggleDanmaku: () => void;
   onChangeDanmakuArea: (area: DanmakuArea) => void;
@@ -147,6 +149,8 @@ export function TopBar({
   onToggleVolumeNormalize,
   onChangeRecordQualityMode,
   onChangeRecordDiskWarnGb,
+  onChangeRecordDir,
+  onChooseRecordingDir,
   onOpenRecordingDir,
   onToggleDanmaku,
   onChangeDanmakuArea,
@@ -393,6 +397,26 @@ export function TopBar({
                 />
               </div>
 
+              <div className="menu-field-row">
+                <span className="menu-switch-text">
+                  <strong>保存目录</strong>
+                  <span>{settings.recordDir?.trim() || '默认：视频 / Your Own Live Recordings'}</span>
+                </span>
+                <button type="button" className="menu-select" onClick={onChooseRecordingDir}>
+                  选择…
+                </button>
+                {settings.recordDir?.trim() && (
+                  <button
+                    type="button"
+                    className="menu-select"
+                    onClick={() => onChangeRecordDir('')}
+                    title="恢复为默认目录"
+                  >
+                    默认
+                  </button>
+                )}
+              </div>
+
               <button
                 type="button"
                 role="menuitem"
@@ -404,9 +428,7 @@ export function TopBar({
                 </span>
                 <span className="menu-switch-text">
                   <strong>打开录制文件夹</strong>
-                  <span>
-                    {settings.recordDir?.trim() || '默认：视频 / Your Own Live Recordings'}
-                  </span>
+                  <span>在文件管理器中查看已录制的视频</span>
                 </span>
               </button>
             </div>

@@ -657,6 +657,8 @@ export interface LiveHubAPI {
   ) => Promise<RecordingStopResult | null>;
   getRecordingInfo: (paneUid: string) => Promise<RecordingInfo | null>;
   openRecordingDir: () => Promise<boolean>;
+  /** Opens a folder picker; resolves to null when the user cancels. */
+  chooseRecordingDir: () => Promise<string | null>;
   recoverPendingRecordings: () => Promise<PendingRecording[]>;
   getRecordDirUsage: () => Promise<RecordDirUsage>;
   loadState: () => Promise<PersistedState>;

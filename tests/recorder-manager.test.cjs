@@ -4,7 +4,9 @@ const {
   buildRecordingFileName,
   sanitizeFileNamePart,
   resolveRecordDir,
+  toPartFileName,
   RECORD_FILE_SUFFIX,
+  RECORD_PART_MARKER,
 } = require('../dist-electron/shared/recorder.js');
 
 test('sanitize strips path separators and reserved chars', () => {
@@ -151,6 +153,50 @@ test('douyu signer runs remote scripts at page top level', () => {
     /\$\{MD5_LIB\}\\nvoid 0/.test(src),
     'MD5 library must also run at top level and end with void 0'
   );
+});
+
+test('toPartFileName replaces the mp4 suffix with the marker', () => {
+  assert.equal(toPartFileName('douyu_x_20261210_100012.mp4'), 'douyu_x_20261210_100012__rec.part');
+  assert.equal(toPartFileName('bare'), `bare${RECORD_PART_MARKER}`);
+  // Round trip: stripping the marker gives the final name back.
+  const finalName = 'bilibili_y_20260105_090307.mp4';
+  assert.equal(
+    toPartFileName(finalName).slice(0, -RECORD_PART_MARKER.length),
+    finalName.slice(0, -4)
+  );
+});
+
+test('part marker has a single source on the TS side', () => {
+  const shared = require('node:fs').readFileSync('src/shared/recorder.ts', 'utf8');
+  assert.ok(shared.includes("RECORD_PART_MARKER = '__rec.part'"), 'marker constant missing');
+
+  // The manager must derive the name, not spell the marker out again: two
+  // copies drift apart and recovery silently stops matching.
+  const manager = require('node:fs').readFileSync('src/main/recorder-manager.ts', 'utf8');
+  assert.ok(
+    !manager.includes('__rec.part'),
+    'recorder-manager.ts must use toPartFileName() instead of the literal marker'
+  );
+  assert.ok(manager.includes('toPartFileName'), 'manager should derive the part name');
+});
+
+test('part marker matches the Rust constant', () => {
+  const rust = require('node:fs').readFileSync(
+    'crates/livehub-core/src/recorder/session.rs',
+    'utf8'
+  );
+  assert.ok(
+    rust.includes('PART_MARKER: &str = "__rec.part"'),
+    'Rust PART_MARKER drifted from the TS RECORD_PART_MARKER'
+  );
+});
+
+test('recording directory can be chosen from settings', () => {
+  const preload = require('node:fs').readFileSync('src/main/preload.ts', 'utf8');
+  assert.ok(preload.includes('chooseRecordingDir'), 'preload missing chooseRecordingDir');
+  const main = require('node:fs').readFileSync('src/main/main.ts', 'utf8');
+  assert.ok(main.includes('livehub:recorder-choose-dir'), 'missing dir picker channel');
+  assert.ok(main.includes('showOpenDialog'), 'picker must use the native dialog');
 });
 
 test('shared module must not import node builtins', () => {
