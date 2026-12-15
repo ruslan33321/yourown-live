@@ -184,11 +184,31 @@ export function SplitGrid({
   const rowDividerRef = useRef<HTMLDivElement | null>(null);
   const [draggingAxis, setDraggingAxis] = useState<'col' | 'row' | null>(null);
   const [stageTrackInset, setStageTrackInset] = useState(0);
+  /** 正在拖拽换位的面板：from 是源槽位，over 是当前悬停的目标槽位。 */
+  const [paneDrag, setPaneDrag] = useState<{ from: number; over: number | null } | null>(null);
 
   const isStageLayout = settings.layout === 'stage';
   const visibleCount = getVisibleSlotCount(settings);
   const dockCount = visibleCount - 1;
-  const visiblePanes = settings.panes.slice(0, visibleCount);
+  const visiblePanes = useMemo(
+    () => settings.panes.slice(0, visibleCount),
+    [settings.panes, visibleCount]
+  );
+  /**
+   * 渲染顺序固定按 uid 排，视觉位置靠 CSS order（= slotIndex）决定。
+   *
+   * 换位绝不能改 DOM 顺序：把 <webview> 节点挪到父节点里另一个位置，Chromium
+   * 会把访客进程销毁重建 —— 实测 guestId 从 2 变 3、did-start-loading 触发一次，
+   * 正在播的抖音直接重开。所以 DOM 一动不动，只换 order。
+   *
+   * 注意 uid 作 key 本身**不**够：key 只保证 React 复用同一个组件实例，数组顺序
+   * 一变它照样把节点搬到父节点里的新位置，访客进程一样会没。真正救下播放器的
+   * 是下面这行排序。
+   */
+  const renderedPanes = useMemo(
+    () => [...visiblePanes].sort((a, b) => (a.uid < b.uid ? -1 : a.uid > b.uid ? 1 : 0)),
+    [visiblePanes]
+  );
   const isMiniActive = miniSlotIndex !== null;
   const isFullscreenActive = fullscreenSlotIndex !== null && fullscreenSlotIndex < visibleCount;
 
@@ -369,6 +389,29 @@ export function SplitGrid({
     (isStageLayout || settings.layout === '2x1' || settings.layout === '1+2' || settings.layout === '2x2');
   const rowDividerTop = getRowDividerTop(rowRatio, isStageLayout ? stageTrackInset : null);
 
+  /**
+   * 面板拖拽时，找出指针落在哪个槽位。
+   *
+   * 为什么不在每个面板上挂 dragover/drop：视频区是 <webview>，指针悬停在它上面
+   * 时拖拽事件全归访客进程，宿主页面一个都收不到 —— 这就是"斗鱼能拖、抖音拖不动"
+   * 的原因（斗鱼走原生播放器，抖音是网页）。所以拖拽期间在网格上盖一层宿主自己的
+   * 透明遮罩，事件由它接，命中判定用面板的实际矩形算。
+   */
+  const slotAtPoint = (x: number, y: number): number | null => {
+    const grid = gridRef.current;
+    if (!grid) return null;
+    const panes = grid.querySelectorAll<HTMLElement>('[data-pane-slot]');
+    for (const el of panes) {
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 2 || rect.height < 2) continue;
+      if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
+        const raw = el.dataset.paneSlot;
+        return raw === undefined ? null : Number(raw);
+      }
+    }
+    return null;
+  };
+
   return (
     <main className="stage">
       <div
@@ -377,9 +420,19 @@ export function SplitGrid({
           effectiveMaxSlot !== null ? 'has-maximized' : ''
         } ${draggingAxis ? 'is-resizing' : ''}`}
         style={gridStyle}
+        onDragStart={(event) => {
+          // 只有抓面板标题栏上的拖拽把手才算"换位"，侧栏拖主播进来不算。
+          const handle = (event.target as HTMLElement | null)?.closest?.('.pane-drag-handle');
+          if (!handle) return;
+          const paneEl = handle.closest('[data-pane-slot]') as HTMLElement | null;
+          const raw = paneEl?.dataset.paneSlot;
+          if (raw === undefined) return;
+          setPaneDrag({ from: Number(raw), over: null });
+        }}
+        onDragEnd={() => setPaneDrag(null)}
       >
         {/* 主副角色仅改变 CSS 位置，播放器始终按槽位顺序挂在同一父节点。 */}
-        {visiblePanes.map((pane) => {
+        {renderedPanes.map((pane) => {
           const isSolo = settings.soloSlotIndex === pane.slotIndex;
           const authPlatform = isLivePlatform(pane.platform)
             ? pane.platform
@@ -413,12 +466,13 @@ export function SplitGrid({
 
           return (
             <LivePane
-              // Keyed by uid, not slot: a swap moves the pane object (with its
-              // uid) to another slot, and a slot-based key would remount the
-              // <webview>, destroying the Chromium guest and interrupting the
-              // stream. See the pane-swap webview fix.
+              // 用 uid 作 key，让同一个面板在换位后仍是同一个 React 实例（props、
+              // 录制会话都对得上）。但别指望 key 能保住 <webview>：节点是否被搬家
+              // 看的是 DOM 顺序，所以渲染列表另有 renderedPanes 按 uid 固定顺序。
               key={pane.uid}
               pane={pane}
+              gridOrder={pane.slotIndex}
+              isDropTarget={paneDrag?.over === pane.slotIndex && paneDrag.from !== pane.slotIndex}
               recordSettings={recordSettings}
               stageRole={stageRole}
               stageDockColumn={stageRole === 'dock' ? stageDockOrder.indexOf(pane.slotIndex) + 1 : undefined}
@@ -502,6 +556,33 @@ export function SplitGrid({
             />
           );
         })}
+
+        {/*
+          面板换位的落点遮罩：只在拖拽面板时出现，盖在 webview 之上收 dragover/drop。
+          没有它，抖音这种网页播放的面板根本收不到 drop 事件（事件进了访客进程），
+          只有斗鱼那类原生播放器的面板能换位。
+        */}
+        {paneDrag && (
+          <div
+            className="pane-drag-shield"
+            onDragOver={(event) => {
+              event.preventDefault();
+              if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+              const slot = slotAtPoint(event.clientX, event.clientY);
+              setPaneDrag((prev) => (prev && prev.over !== slot ? { ...prev, over: slot } : prev));
+            }}
+            onDragLeave={() => {
+              setPaneDrag((prev) => (prev && prev.over !== null ? { ...prev, over: null } : prev));
+            }}
+            onDrop={(event) => {
+              event.preventDefault();
+              const slot = slotAtPoint(event.clientX, event.clientY);
+              const from = paneDrag.from;
+              setPaneDrag(null);
+              if (slot !== null && slot !== from) onSwapPanes(from, slot);
+            }}
+          />
+        )}
       </div>
 
       {showColHandle && (

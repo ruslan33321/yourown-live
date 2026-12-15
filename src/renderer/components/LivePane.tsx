@@ -425,6 +425,10 @@ interface LivePaneProps {
   onClearPane: (slotIndex: number) => void;
   onSwapPanes: (fromSlot: number, toSlot: number) => void;
   onLoginPlatform: (platform: PlatformId) => void;
+  /** 网格里的视觉顺序：换位只改这个数，DOM 顺序与 webview 节点一律不动。 */
+  gridOrder?: number;
+  /** 正在被拖拽换位时，指针悬停在这个面板上。 */
+  isDropTarget?: boolean;
   isCastTarget?: boolean;
   isCastSuspended?: boolean;
   castDeviceLabel?: string;
@@ -504,6 +508,8 @@ export const LivePane = memo(function LivePane({
   onUpdateTitle,
   onClearPane,
   onSwapPanes,
+  gridOrder,
+  isDropTarget = false,
   onLoginPlatform,
   isCastTarget = false,
   isCastSuspended = false,
@@ -2322,14 +2328,9 @@ export const LivePane = memo(function LivePane({
     e.preventDefault();
     setDragOver(false);
 
-    const fromSlotRaw = e.dataTransfer.getData('application/x-livehub-pane');
-    if (fromSlotRaw !== '') {
-      const fromSlot = Number(fromSlotRaw);
-      if (!Number.isNaN(fromSlot) && fromSlot !== pane.slotIndex) {
-        onSwapPanes(fromSlot, pane.slotIndex);
-      }
-      return;
-    }
+    // 面板换位（application/x-livehub-pane）不在这里处理：指针悬停在 <webview>
+    // 上时 drop 进的是访客进程，这个 handler 根本收不到。落点统一由 SplitGrid 的
+    // .pane-drag-shield 接（见其中的 slotAtPoint）。这里只负责"拖一个主播进来"。
 
     const channelRaw = e.dataTransfer.getData('application/x-livehub-channel');
     if (channelRaw) {
@@ -2501,13 +2502,17 @@ export const LivePane = memo(function LivePane({
       ref={paneWrapperRef}
       className={`pane-wrapper ${isActive ? 'active-pane' : ''} ${!pane.url ? 'empty' : ''} ${
         isWebPane ? 'is-web-pane' : ''
-      } ${dragOver ? 'drag-over' : ''} ${isMaximized ? 'is-maximized' : ''} ${
-        isHiddenByMaximize ? 'is-hidden-by-max' : ''
-      } ${isMiniTarget ? 'is-mini-target' : ''} ${
-        isHiddenByMini ? 'is-hidden-by-mini' : ''
+      } ${dragOver ? 'drag-over' : ''} ${isDropTarget ? 'is-drop-target' : ''} ${
+        isMaximized ? 'is-maximized' : ''
+      } ${isHiddenByMaximize ? 'is-hidden-by-max' : ''} ${
+        isMiniTarget ? 'is-mini-target' : ''
+      } ${isHiddenByMini ? 'is-hidden-by-mini' : ''
       } ${isPlayerFullscreen ? 'is-player-fullscreen' : ''} ${stageRole ? `is-stage-${stageRole}` : ''}`}
       data-pane-slot={pane.slotIndex}
-      style={compactDock && stageDockColumn ? { gridColumn: stageDockColumn } : undefined}
+      style={{
+        ...(compactDock && stageDockColumn ? { gridColumn: stageDockColumn } : null),
+        ...(gridOrder === undefined ? null : { order: gridOrder }),
+      }}
       onMouseDown={() => onSelectPane(pane.slotIndex)}
       onDragOver={(e) => {
         e.preventDefault();

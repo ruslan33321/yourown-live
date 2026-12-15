@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { PanelLeftClose, PanelLeftOpen, ShieldCheck, Tv } from 'lucide-react';
 import { applyCastRemoteCommandToSettings, enrichLibraryChannel, mergeCastRemoteSettings, reconcileLibraryPanes } from '../shared/cast-command';
-import { ensurePaneUids } from '../shared/pane-identity';
+import { ensurePaneUids, swapPaneSlots } from '../shared/pane-identity';
 import { PaneNavigation, pickChannelOpenSlot } from '../shared/pane-navigation';
 import { updateRoomPlaybackDelay, type RoomPlaybackDelayUpdate } from '../shared/room-playback-delay';
 import {
@@ -1281,18 +1281,8 @@ export function App() {
     paneNavigation.invalidate(fromSlot);
     paneNavigation.invalidate(toSlot);
     setSettings((prev) => {
-      const a = prev.panes[fromSlot];
-      const b = prev.panes[toSlot];
-      if (!a || !b) return prev;
-      const nextPanes = prev.panes.map((p) => {
-        if (p.slotIndex === fromSlot) {
-          return { ...b, slotIndex: fromSlot };
-        }
-        if (p.slotIndex === toSlot) {
-          return { ...a, slotIndex: toSlot };
-        }
-        return p;
-      });
+      const nextPanes = swapPaneSlots(prev.panes, fromSlot, toSlot);
+      if (nextPanes === prev.panes) return prev;
       let nextSolo = prev.soloSlotIndex;
       if (nextSolo === fromSlot) nextSolo = toSlot;
       else if (nextSolo === toSlot) nextSolo = fromSlot;
