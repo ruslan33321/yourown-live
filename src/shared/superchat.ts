@@ -5,6 +5,29 @@ export const MAX_ROOM_SUPER_CHATS = 50;
 export const MAX_ROOM_SUPER_CHAT_TOMBSTONES = 120;
 export const DEFAULT_SUPER_CHAT_DURATION_SEC = 60;
 
+export interface SuperChatProjectionState {
+  revokedIds: ReadonlySet<string>;
+  resyncVersion: number;
+}
+
+export function updateSuperChatProjectionState(
+  previous: SuperChatProjectionState,
+  { deletedIds, resyncRequired }: Pick<SuperChatEvent, 'deletedIds' | 'resyncRequired'>
+): SuperChatProjectionState {
+  let revokedIds = previous.revokedIds;
+  if (deletedIds?.length) {
+    const next = new Set([...revokedIds, ...deletedIds]);
+    revokedIds = next.size > 500 ? new Set([...next].slice(-250)) : next;
+  }
+  return { revokedIds, resyncVersion: previous.resyncVersion + (resyncRequired ? 1 : 0) };
+}
+
+export function canDisplaySuperChatProjection(
+  state: SuperChatProjectionState, scId: string | undefined, projectionVersion: number
+): boolean {
+  return !scId || (projectionVersion === state.resyncVersion && !state.revokedIds.has(scId));
+}
+
 const SAFE_HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 
 /**

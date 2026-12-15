@@ -20,6 +20,7 @@ export default defineConfig({
         main: path.resolve(__dirname, 'index.html'),
         tv: path.resolve(__dirname, 'tv.html'),
         remote: path.resolve(__dirname, 'remote.html'),
+        pad: path.resolve(__dirname, 'pad.html'),
       },
     },
   },

@@ -1,21 +1,18 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { PanelLeftClose, PanelLeftOpen, ShieldCheck, Tv } from 'lucide-react';
-import { applyCastRemoteCommandToSettings } from '../shared/cast-command';
+import { applyCastRemoteCommandToSettings, enrichLibraryChannel, mergeCastRemoteSettings, reconcileLibraryPanes } from '../shared/cast-command';
 import { ensurePaneUids } from '../shared/pane-identity';
+import { PaneNavigation, pickChannelOpenSlot } from '../shared/pane-navigation';
+import { updateRoomPlaybackDelay, type RoomPlaybackDelayUpdate } from '../shared/room-playback-delay';
 import {
   DEFAULT_BOSS_KEY_SHORTCUT,
-  DEFAULT_GROUPS,
   PLATFORM_LIST,
   SAMPLE_CHANNELS,
   findMatchingLiveChannel,
   getChannelPlatformMeta,
-  getFallbackGroup,
   getVisibleGroups,
   isLivePlatform,
-  matchChannelGroup,
-  mergeImportedChannels,
   parseLiveInput,
-  sanitizeXiaohongshuHostId,
 } from '../shared/platforms';
 import {
   DEFAULT_STAGE_ROW_RATIO,
@@ -31,8 +28,11 @@ import type {
   AppUpdateCheckResult,
   AuthStatusMap,
   CastConfigPatch,
+  CastRemoteControlCommand,
   CastServerStatus,
   Channel,
+  ChannelLibraryOperation,
+  ChannelMetaEnrichment,
   ChannelPlatform,
   ChannelQuickOption,
   ChannelSortMode,
@@ -40,8 +40,8 @@ import type {
   DanmakuMode,
   DirectStreamResult,
   LayoutMode,
+  LibrarySyncSnapshot,
   LiveRoomStatus,
-  LiveStatusState,
   PaneSlot,
   PaneViewMode,
   PersistedState,
@@ -52,6 +52,7 @@ import type {
 import { applyRecordSetting, RECORD_SETTING_DEFAULTS } from '../shared/recorder-settings';
 import { CastModal } from './components/CastModal';
 import { ConfirmDialog } from './components/ConfirmDialog';
+import type { PaneRoomBinding } from './components/LivePane';
 import { LoginModal } from './components/LoginModal';
 import { Sidebar } from './components/Sidebar';
 import { SplitGrid } from './components/SplitGrid';
@@ -118,17 +119,6 @@ const FALLBACK_SETTINGS: AppSettings = {
 const THEME_CYCLE: ThemeMode[] = ['light', 'dark', 'system'];
 const isMac = window.livehub?.platform === 'darwin';
 
-function isPlaceholderChannelName(ch: Channel): boolean {
-  if (ch.platform === 'web') return false;
-  const shortName = getChannelPlatformMeta(ch.platform).shortName;
-  const trimmed = ch.name.trim();
-  return (
-    trimmed === ch.roomId ||
-    trimmed === `${shortName} ${ch.roomId}` ||
-    trimmed === `${ch.platform} ${ch.roomId}`
-  );
-}
-
 export function App() {
   const [channels, setChannels] = useState<Channel[]>(SAMPLE_CHANNELS);
   // 主屏槽位和副屏顺序一起提交，确保每次渲染都拿到完整的布局。
@@ -172,6 +162,8 @@ export function App() {
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const checkingUpdateRef = useRef(false);
   const [hydrated, setHydrated] = useState(false);
+  const [stateWriteFailed, setStateWriteFailed] = useState(false);
+  const [stateReadOnly, setStateReadOnly] = useState(false);
   const [splashStage, setSplashStage] = useState<'visible' | 'leaving' | 'gone'>('visible');
   const [liveStatuses, setLiveStatuses] = useState<Record<string, LiveRoomStatus>>({});
   const [checkingStatuses, setCheckingStatuses] = useState(false);
@@ -183,13 +175,23 @@ export function App() {
   const prevAuthRef = useRef<AuthStatusMap>(DEFAULT_AUTH_STATUS);
   const authHydratedRef = useRef(false);
   const channelsRef = useRef<Channel[]>(channels);
-  channelsRef.current = channels;
   const settingsRef = useRef<AppSettings>(settings);
-  settingsRef.current = settings;
   const stateRevisionRef = useRef<number>(1);
-  const skipNextAutoSaveRef = useRef(false);
+  const adoptedLibraryRevisionRef = useRef(0);
+  const adoptedStatusSeqRef = useRef(0);
+  const adoptedRemoteRevisionRef = useRef(0);
+  const latestLibraryRef = useRef<LibrarySyncSnapshot | null>(null);
+  const pendingRemoteRef = useRef<Array<{ cmd: CastRemoteControlCommand; state: PersistedState }>>([]);
   const hydratedRef = useRef(false);
-  hydratedRef.current = hydrated;
+  const persistableSnapshotRef = useRef<PersistedState | null>(null);
+  const paneNavigation = useRef(new PaneNavigation()).current;
+  const getPaneNavigationGeneration = useCallback((slotIndex: number) => paneNavigation.getGeneration(slotIndex), [paneNavigation]);
+  useLayoutEffect(() => {
+    settingsRef.current = settings;
+    persistableSnapshotRef.current = hydrated
+      ? { channels, settings, revision: stateRevisionRef.current }
+      : null;
+  }, [channels, settings, hydrated]);
   const activeSlotRef = useRef(activeSlotIndex);
   activeSlotRef.current = activeSlotIndex;
   const fullscreenSlotRef = useRef(fullscreenSlotIndex);
@@ -269,6 +271,47 @@ export function App() {
     []
   );
 
+  const adoptLibrarySnapshot = useCallback((snapshot: LibrarySyncSnapshot) => {
+    if (snapshot.libraryRevision <= adoptedLibraryRevisionRef.current) return;
+    const previousChannels = channelsRef.current;
+    adoptedLibraryRevisionRef.current = snapshot.libraryRevision;
+    latestLibraryRef.current = snapshot;
+    channelsRef.current = snapshot.channels;
+    stateRevisionRef.current = Math.max(stateRevisionRef.current, snapshot.revision);
+    setChannels(snapshot.channels);
+    if (!hydratedRef.current) return;
+    const before = new Map(previousChannels.map((channel) => [channel.id, channel]));
+    const current = new Map(snapshot.channels.map((channel) => [channel.id, channel]));
+    setLiveStatuses((prev) => {
+      const statuses = Object.entries(prev);
+      const matching = statuses.filter(([id]) => {
+        const old = before.get(id);
+        const channel = current.get(id);
+        return old && channel && old.url === channel.url &&
+          old.platform === channel.platform && old.roomId === channel.roomId;
+      });
+      return matching.length === statuses.length ? prev : Object.fromEntries(matching);
+    });
+    setSettings((prev) => ({
+      ...prev,
+      customGroups: snapshot.customGroups,
+      hiddenDefaultGroups: snapshot.hiddenDefaultGroups,
+      panes: reconcileLibraryPanes(
+        prev.panes, previousChannels, snapshot.channels,
+        snapshot.renamedChannelId ? new Set([snapshot.renamedChannelId]) : undefined
+      ),
+    }));
+  }, [setSettings]);
+
+  const applyLibraryOperation = useCallback(async (op: ChannelLibraryOperation) => {
+    const background = op.type === 'enrich-channel-meta' || op.type === 'enrich-channels-meta-batch';
+    const result = await window.livehub.applyLibraryOperation(
+      background ? op : { ...op, opId: op.opId ?? crypto.randomUUID() }
+    );
+    adoptLibrarySnapshot(result.snapshot);
+    return result;
+  }, [adoptLibrarySnapshot]);
+
   // Sync light/dark/system theme with DOM attribute and Windows titlebar overlay
   useEffect(() => {
     const mode: ThemeMode = settings.theme ?? 'light';
@@ -298,17 +341,60 @@ export function App() {
       }
     });
 
+    const unlistenPersistence = window.livehub.onStatePersistenceStatus(setStateWriteFailed);
+    const unlistenRecovery = window.livehub.onStateReadOnlyRecovery((readOnly) => {
+      if (readOnly) setStateReadOnly(true);
+    });
+    const unlistenLibrary = window.livehub.onLibrarySync(adoptLibrarySnapshot);
+    const unlistenLiveStatuses = window.livehub.onLiveStatusesSync((packet) => {
+      if (packet.statusSeq <= adoptedStatusSeqRef.current) return;
+      adoptedStatusSeqRef.current = packet.statusSeq;
+      setLiveStatuses(packet.statuses);
+    });
+
+    const loadStateWhenReadable = async () => {
+      while (mounted) {
+        const state = await window.livehub.loadState();
+        if (state) return state;
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 1200));
+      }
+      return null;
+    };
+
     Promise.all([
-      window.livehub.loadState(),
+      loadStateWhenReadable(),
       window.livehub.getWebviewPreloadPath(),
       window.livehub.getAuthStatus(),
     ]).then(([state, preloadPath, initialAuth]) => {
-      if (!mounted) return;
-      if (typeof state.revision === 'number' && state.revision >= 1) {
-        stateRevisionRef.current = state.revision;
+      if (!mounted || !state) return;
+      const revision = state.revision ?? 1;
+      stateRevisionRef.current = Math.max(stateRevisionRef.current, revision);
+      adoptLibrarySnapshot({
+        channels: state.channels,
+        customGroups: state.settings.customGroups ?? [],
+        hiddenDefaultGroups: state.settings.hiddenDefaultGroups ?? [],
+        libraryRevision: state.libraryRevision ?? 1,
+        revision,
+      });
+      let initialSettings = state.settings;
+      for (const remote of pendingRemoteRef.current) {
+        if ((remote.state.revision ?? 0) > revision) {
+          initialSettings = mergeCastRemoteSettings(initialSettings, remote.state.settings, remote.cmd);
+        }
       }
-      setChannels(state.channels);
-      setSettings(state.settings);
+      pendingRemoteRef.current = [];
+      adoptedRemoteRevisionRef.current = Math.max(adoptedRemoteRevisionRef.current, revision);
+      const library = latestLibraryRef.current!;
+      setSettings({
+        ...initialSettings,
+        customGroups: library.customGroups,
+        hiddenDefaultGroups: library.hiddenDefaultGroups,
+        panes: reconcileLibraryPanes(
+          initialSettings.panes, state.channels, library.channels,
+          library.renamedChannelId ? new Set([library.renamedChannelId]) : undefined
+        ),
+      });
+      hydratedRef.current = true;
       if (state.settings.layout === 'stage') {
         setActiveSlotIndex(resolveStageMainSlotIndex(state.settings));
       }
@@ -365,18 +451,28 @@ export function App() {
     const unlistenCastRemoteCmd =
       typeof window.livehub.onCastRemoteCommand === 'function'
         ? window.livehub.onCastRemoteCommand((cmd, authoritativeState) => {
-            if (
-              authoritativeState &&
-              typeof authoritativeState.revision === 'number' &&
-              authoritativeState.revision > stateRevisionRef.current
-            ) {
-              stateRevisionRef.current = authoritativeState.revision;
+            if (!authoritativeState) {
+              if (cmd.type === 'select-channel') paneNavigation.invalidate(cmd.slotIndex ?? 0);
+              setSettings((prev) => applyCastRemoteCommandToSettings(prev, channelsRef.current, cmd));
+              return;
             }
-            skipNextAutoSaveRef.current = true;
-            setSettings((prev) =>
-              authoritativeState?.settings ??
-              applyCastRemoteCommandToSettings(prev, channelsRef.current, cmd)
-            );
+            const revision = authoritativeState.revision ?? 0;
+            if (revision <= adoptedRemoteRevisionRef.current) return;
+            if (cmd.type === 'select-channel') paneNavigation.invalidate(cmd.slotIndex ?? 0);
+            adoptedRemoteRevisionRef.current = revision;
+            stateRevisionRef.current = Math.max(stateRevisionRef.current, revision);
+            if (!hydratedRef.current) {
+              pendingRemoteRef.current.push({ cmd, state: authoritativeState });
+              return;
+            }
+            const currentChannels = channelsRef.current;
+            setSettings((prev) => {
+              const merged = mergeCastRemoteSettings(prev, authoritativeState.settings, cmd);
+              return {
+                ...merged,
+                panes: reconcileLibraryPanes(merged.panes, [], currentChannels),
+              };
+            });
           })
         : () => {};
 
@@ -406,14 +502,11 @@ export function App() {
       typeof window.livehub.onBeforeWindowClose === 'function'
         ? window.livehub.onBeforeWindowClose(() => {
             const flushTasks: Array<Promise<unknown>> = [watchStatsTracker.flushAsync()];
-            if (hydratedRef.current) {
+            const snapshot = persistableSnapshotRef.current;
+            if (snapshot) {
               flushTasks.push(
                 window.livehub
-                  .saveState({
-                    channels: channelsRef.current,
-                    settings: settingsRef.current,
-                    revision: stateRevisionRef.current,
-                  })
+                  .saveState(snapshot)
                   .then((rev) => {
                     if (typeof rev === 'number' && rev > stateRevisionRef.current) {
                       stateRevisionRef.current = rev;
@@ -439,6 +532,10 @@ export function App() {
     return () => {
       mounted = false;
       unlistenWatchSummary();
+      unlistenLibrary();
+      unlistenPersistence();
+      unlistenRecovery();
+      unlistenLiveStatuses();
       unlistenBoss();
       unlistenWindowVisibility();
       unlistenAuth();
@@ -448,18 +545,14 @@ export function App() {
       unlistenClose();
       unlistenFullscreen();
     };
-  }, [applyAuthStatusUpdate]);
+  }, [adoptLibrarySnapshot, applyAuthStatusUpdate, paneNavigation, setSettings]);
 
   // Register unload flush once (using latest refs) + debounced disk persistence
   useEffect(() => {
     const flushNow = () => {
       watchStatsTracker.flushNow();
-      if (!hydratedRef.current) return;
-      void window.livehub.saveState({
-        channels: channelsRef.current,
-        settings: settingsRef.current,
-        revision: stateRevisionRef.current,
-      });
+      const snapshot = persistableSnapshotRef.current;
+      if (snapshot) void window.livehub.saveState(snapshot);
     };
     window.addEventListener('beforeunload', flushNow);
     return () => {
@@ -468,13 +561,8 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (!hydrated) return;
-    if (skipNextAutoSaveRef.current) {
-      skipNextAutoSaveRef.current = false;
-      return;
-    }
-    const snapshotRev = stateRevisionRef.current;
-    const payload: PersistedState = { channels, settings, revision: snapshotRev };
+    const payload = persistableSnapshotRef.current;
+    if (!payload) return;
     const delayMs = castStatus?.listening ? 90 : 420;
     const timer = window.setTimeout(() => {
       void window.livehub.saveState(payload).then((rev) => {
@@ -506,7 +594,6 @@ export function App() {
       lastStatusCheckAtRef.current = Date.now();
       setCheckingStatuses(true);
     }
-    const requestedRoomById = new Map<string, string>(list.map((c) => [c.id, c.roomId]));
     try {
       const res = await window.livehub.checkLiveStatuses(
         list.map((c) => ({
@@ -516,79 +603,29 @@ export function App() {
           ...(c.platform === 'xiaohongshu' ? { roomUrl: c.url } : {}),
         }))
       );
-      if (res && typeof res === 'object') {
-        const currentById = new Map(channelsRef.current.map((c) => [c.id, c]));
-        const freshRes: Record<string, LiveRoomStatus> = {};
-        for (const [id, info] of Object.entries(res)) {
-          const cur = currentById.get(id);
-          const expectedRoom = info?.roomId ?? requestedRoomById.get(id);
-          if (!cur || !info || (expectedRoom && cur.roomId !== expectedRoom)) {
-            continue;
-          }
-          freshRes[id] = info;
-        }
-        if (Object.keys(freshRes).length === 0) return;
+      const currentChannels = channelsRef.current;
+      const currentById = new Map(currentChannels.map((c) => [c.id, c]));
+      const { customGroups, hiddenDefaultGroups } = latestLibraryRef.current ?? settingsRef.current;
+      const visibleGroups = getVisibleGroups(customGroups, hiddenDefaultGroups, currentChannels);
+      const entries = list.flatMap((expected): ChannelMetaEnrichment[] => {
+        const info = res[expected.id];
+        const current = currentById.get(expected.id);
+        if (!info || (info.roomId && info.roomId !== expected.roomId)) return [];
+        const entry = {
+          channelId: expected.id,
+          expectedPlatform: expected.platform,
+          expectedRoomId: expected.roomId,
+          expectedUrl: expected.url,
+          anchorName: info.anchorName,
+          category: info.category,
+          liveTitle: info.title ?? '',
+          hostId: info.hostId,
+        };
+        const next = enrichLibraryChannel(current, entry, visibleGroups);
+        return next && next !== current ? [entry] : [];
+      });
+      if (entries.length) await applyLibraryOperation({ type: 'enrich-channels-meta-batch', entries });
 
-        setLiveStatuses((prev) => ({ ...prev, ...freshRes }));
-        const renamedMap = new Map<string, string>();
-        setChannels((prev) => {
-          let changed = false;
-          const visibleGroups = getVisibleGroups(
-            settingsRef.current.customGroups,
-            settingsRef.current.hiddenDefaultGroups,
-            prev
-          );
-          const next = prev.map((ch) => {
-            const info = freshRes[ch.id];
-            if (!info) return ch;
-            const expectedRoom = info.roomId ?? requestedRoomById.get(ch.id);
-            if (expectedRoom && ch.roomId !== expectedRoom) return ch;
-
-            let updated = ch;
-            const cleanHostId =
-              ch.platform === 'xiaohongshu' ? sanitizeXiaohongshuHostId(info.hostId) : undefined;
-            if (cleanHostId && !updated.hostId) {
-              changed = true;
-              updated = { ...updated, hostId: cleanHostId };
-            }
-            const anchor = info.anchorName?.trim();
-            if (anchor && !ch.remarkLocked && isPlaceholderChannelName(ch) && ch.name !== anchor) {
-              changed = true;
-              renamedMap.set(ch.id, anchor);
-              updated = { ...updated, name: anchor };
-            }
-            if (!updated.groupLocked) {
-              const matchedGroup = matchChannelGroup(
-                {
-                  category: info.category,
-                  title: info.title,
-                  anchorName: anchor || updated.name,
-                },
-                visibleGroups
-              );
-              if (matchedGroup && matchedGroup !== updated.group) {
-                changed = true;
-                updated = { ...updated, group: matchedGroup };
-              }
-            }
-            return updated;
-          });
-          return changed ? next : prev;
-        });
-        if (renamedMap.size > 0) {
-          setSettings((prev) => {
-            let changed = false;
-            const nextPanes = prev.panes.map((p) => {
-              if (p.channelId && renamedMap.has(p.channelId)) {
-                changed = true;
-                return { ...p, title: renamedMap.get(p.channelId)! };
-              }
-              return p;
-            });
-            return changed ? { ...prev, panes: nextPanes } : prev;
-          });
-        }
-      }
     } catch {
       // Ignore transient network failures
     } finally {
@@ -597,7 +634,7 @@ export function App() {
         setCheckingStatuses(false);
       }
     }
-  }, []);
+  }, [applyLibraryOperation]);
 
   // Smooth Apple-style opening curtain reveal once state is hydrated
   useEffect(() => {
@@ -683,6 +720,7 @@ export function App() {
       explicitPlatform?: ChannelPlatform | null,
       modeOverride?: PaneViewMode
     ) => {
+      paneNavigation.invalidate(slotIndex);
       const parsed = explicitPlatform ? null : parseLiveInput(url);
       const platform: ChannelPlatform | null =
         explicitPlatform ?? (parsed?.ok ? parsed.platform : 'web');
@@ -719,7 +757,7 @@ export function App() {
       });
       setActiveSlotIndex(slotIndex);
     },
-    []
+    [paneNavigation]
   );
 
   const loadChannelInPane = useCallback(
@@ -827,30 +865,20 @@ export function App() {
   );
 
   const openChannelSmart = useCallback(
-    (channel: Channel) => {
+    (channel: Channel, plannedSlot?: number) => {
       const current = settingsRef.current;
-      const visibleCount = getVisibleSlotCount(current);
-      const visiblePanes = current.panes.slice(0, visibleCount);
-      const activeSlotIndex = activeSlotRef.current;
-
-      const existing = visiblePanes.find((p) => p.channelId === channel.id && p.url);
-      if (existing) {
-        if (existing.url !== channel.url) {
-          loadChannelInPane(existing.slotIndex, channel);
-        }
-        if (current.layout === 'stage' && existing.slotIndex !== resolveStageMainSlotIndex(current)) {
-          handlePromoteStageMain(existing.slotIndex);
-        } else if (existing.url === channel.url) {
-          setActiveSlotIndex(existing.slotIndex);
+      const targetSlot = plannedSlot ?? pickChannelOpenSlot(current, activeSlotRef.current, channel.id);
+      if (targetSlot >= getVisibleSlotCount(current)) return;
+      const pane = current.panes[targetSlot];
+      if (pane?.channelId === channel.id && pane.url) {
+        if (pane.url !== channel.url) loadChannelInPane(targetSlot, channel);
+        if (current.layout === 'stage' && targetSlot !== resolveStageMainSlotIndex(current)) {
+          handlePromoteStageMain(targetSlot);
+        } else if (pane.url === channel.url) {
+          setActiveSlotIndex(targetSlot);
         }
         return;
       }
-
-      const activePane = visiblePanes.find((p) => p.slotIndex === activeSlotIndex);
-      const targetSlot =
-        (activePane && !activePane.url ? activePane.slotIndex : null) ??
-        visiblePanes.find((p) => !p.url)?.slotIndex ??
-        (activeSlotIndex < visibleCount ? activeSlotIndex : 0);
 
       loadChannelInPane(targetSlot, channel);
     },
@@ -891,441 +919,134 @@ export function App() {
   );
 
   const handleAddChannel = useCallback(
-    (channel: Channel, openImmediately = true, bindSlotIndex?: number) => {
-      const existing = findMatchingLiveChannel(channelsRef.current, channel);
-      if (existing) {
-        const cleanHostId =
-          channel.platform === 'xiaohongshu'
-            ? sanitizeXiaohongshuHostId(channel.hostId) || existing.hostId
-            : existing.hostId;
-        const roomChanged = existing.roomId !== channel.roomId;
-        const urlChanged = existing.url !== channel.url;
-        const nextName = channel.remarkLocked
-          ? channel.name
-          : !existing.remarkLocked && !isPlaceholderChannelName(channel)
-            ? channel.name
-            : existing.name;
-        const nextGroup = channel.groupLocked ? channel.group : existing.group;
-
-        const merged: Channel = {
-          ...existing,
-          roomId: channel.roomId,
-          url: channel.url,
-          ...(cleanHostId ? { hostId: cleanHostId } : {}),
-          name: nextName,
-          group: nextGroup,
-          remarkLocked: Boolean(existing.remarkLocked || channel.remarkLocked),
-          groupLocked: Boolean(existing.groupLocked || channel.groupLocked),
-        };
-
-        if (
-          roomChanged ||
-          urlChanged ||
-          merged.hostId !== existing.hostId ||
-          merged.name !== existing.name ||
-          merged.group !== existing.group
-        ) {
-          setChannels((prev) => prev.map((c) => (c.id === existing.id ? merged : c)));
-        }
-
-        if (roomChanged) {
-          setLiveStatuses((prev) => {
-            if (!(existing.id in prev)) return prev;
-            const copy = { ...prev };
-            delete copy[existing.id];
-            return copy;
-          });
-          void refreshLiveStatuses([merged]);
-        }
-
-        if (roomChanged || urlChanged || typeof bindSlotIndex === 'number') {
-          const paneMatchesOldChannelRoom = (p: PaneSlot): boolean => {
-            if (!p.url) return false;
-            if (p.url === existing.url) return true;
-            if (!isLivePlatform(existing.platform)) return false;
-            const parsedPane = parseLiveInput(p.url, p.platform ?? undefined);
-            return (
-              parsedPane.ok &&
-              parsedPane.platform === existing.platform &&
-              parsedPane.roomId.trim().toLowerCase() === existing.roomId.trim().toLowerCase()
-            );
+    async (channel: Channel, openImmediately = true, bindSlotIndex?: number, canBind?: () => boolean) => {
+      const isCurrent = bindSlotIndex === undefined ? undefined : paneNavigation.capture(bindSlotIndex);
+      const opening = openImmediately && bindSlotIndex === undefined
+        ? paneNavigation.captureChannelOpening(
+            settingsRef.current, activeSlotRef.current, findMatchingLiveChannel(channelsRef.current, channel)?.id
+          )
+        : undefined;
+      if (canBind && !canBind()) return { ok: false, error: '当前窗格已切换' };
+      const result = await applyLibraryOperation({ type: 'add-channel', channel }).catch(() => null);
+      if (!result?.ok || !result.channel) return { ok: false, error: result?.error };
+      const savedId = result.channel.id;
+      const saved = channelsRef.current.find((item) => item.id === savedId);
+      if (!saved) return { ok: false, error: '频道已删除' };
+      if (bindSlotIndex !== undefined && isCurrent) {
+        setSettings((prev) => {
+          if (!isCurrent() || (canBind && !canBind())) return prev;
+          const channel = channelsRef.current.find((item) => item.id === savedId);
+          if (!channel) return prev;
+          return {
+            ...prev,
+            panes: prev.panes.map((pane) => pane.slotIndex === bindSlotIndex ? {
+              ...pane, channelId: channel.id, platform: channel.platform, url: channel.url, title: channel.name,
+            } : pane),
           };
-
-          setSettings((prev) => {
-            let changed = false;
-            const nextPanes = prev.panes.map((p) => {
-              if (typeof bindSlotIndex === 'number' && p.slotIndex === bindSlotIndex) {
-                const nextTitle = existing.remarkLocked ? merged.name : merged.name;
-                if (
-                  p.channelId !== merged.id ||
-                  p.platform !== merged.platform ||
-                  p.url !== merged.url ||
-                  p.title !== nextTitle
-                ) {
-                  changed = true;
-                  return {
-                    ...p,
-                    channelId: merged.id,
-                    platform: merged.platform,
-                    url: merged.url,
-                    title: nextTitle,
-                  };
-                }
-                return p;
-              }
-              if (
-                p.channelId === existing.id &&
-                paneMatchesOldChannelRoom(p) &&
-                (roomChanged || urlChanged)
-              ) {
-                changed = true;
-                return {
-                  ...p,
-                  platform: merged.platform,
-                  url: merged.url,
-                  title: merged.name,
-                  ...(roomChanged
-                    ? {
-                        preferredQualityId: undefined,
-                        preferredLineId: undefined,
-                      }
-                    : {}),
-                };
-              }
-              return p;
-            });
-            return changed ? { ...prev, panes: nextPanes } : prev;
-          });
-        }
-
-        if (openImmediately) {
-          openChannelSmart(merged);
-        }
-        return;
+        });
       }
-
-      setChannels((prev) => [channel, ...prev]);
-      if (typeof bindSlotIndex === 'number') {
-        setSettings((prev) => ({
-          ...prev,
-          panes: prev.panes.map((p) =>
-            p.slotIndex === bindSlotIndex
-              ? {
-                  ...p,
-                  channelId: channel.id,
-                  platform: channel.platform,
-                  url: channel.url,
-                  title: channel.name,
-                }
-              : p
-          ),
-        }));
-      }
-      void refreshLiveStatuses([channel]);
-      if (openImmediately) {
-        openChannelSmart(channel);
-      }
+      void refreshLiveStatuses([saved]);
+      if (opening?.isCurrent()) openChannelSmart(saved, opening.slotIndex);
+      else if (openImmediately && isCurrent?.()) openChannelSmart(saved, bindSlotIndex);
+      return { ok: true, persisted: result.persisted };
     },
-    [openChannelSmart, refreshLiveStatuses]
+    [applyLibraryOperation, openChannelSmart, paneNavigation, refreshLiveStatuses, setSettings]
   );
 
-  const handleRemoveChannel = useCallback((id: string) => {
-    setChannels((prev) => prev.filter((c) => c.id !== id));
-    setSettings((prev) => {
-      if (!prev.panes.some((p) => p.channelId === id)) return prev;
-      return {
-        ...prev,
-        panes: prev.panes.map((p) => (p.channelId === id ? { ...p, channelId: null } : p)),
-      };
-    });
-  }, []);
+  const handleBookmarkFromPane = useCallback(
+    (channel: Channel, slotIndex: number, canBind: () => boolean) =>
+      handleAddChannel(channel, false, slotIndex, canBind),
+    [handleAddChannel]
+  );
 
-  const handleTogglePin = useCallback((id: string) => {
-    setChannels((prev) =>
-      prev.map((c) => (c.id === id ? { ...c, pinned: !c.pinned } : c))
-    );
-  }, []);
+  const submitLibraryOperation = useCallback((op: ChannelLibraryOperation) => {
+    void applyLibraryOperation(op).catch(() => {});
+  }, [applyLibraryOperation]);
+
+  const handleRemoveChannel = useCallback((channelId: string) => {
+    submitLibraryOperation({ type: 'delete-channel', channelId });
+  }, [submitLibraryOperation]);
+
+  const handleTogglePin = useCallback((channelId: string) => {
+    const current = channelsRef.current.find((channel) => channel.id === channelId);
+    if (current) submitLibraryOperation({ type: 'set-pinned', channelId, pinned: !current.pinned });
+  }, [submitLibraryOperation]);
 
   const handleReorderChannels = useCallback(
-    (fromId: string, toId: string, position: 'before' | 'after') => {
-      if (!fromId || !toId || fromId === toId) return;
-      setChannels((prev) => {
-        const working = [...prev];
-        const fromIdx = working.findIndex((c) => c.id === fromId);
-        if (fromIdx === -1) return prev;
-        const [moved] = working.splice(fromIdx, 1);
-        const targetIdx = working.findIndex((c) => c.id === toId);
-        if (targetIdx === -1) return prev;
-        const insertIdx = position === 'after' ? targetIdx + 1 : targetIdx;
-        working.splice(insertIdx, 0, moved);
-        return working;
-      });
+    (channelId: string, targetChannelId: string, position: 'before' | 'after') => {
+      if (!channelId || !targetChannelId || channelId === targetChannelId) return;
+      submitLibraryOperation({ type: 'move-channel', channelId, targetChannelId, position });
     },
-    []
+    [submitLibraryOperation]
   );
 
   const handleChangeChannelSortMode = useCallback((mode: ChannelSortMode) => {
     setSettings((prev) => ({ ...prev, channelSortMode: mode }));
-  }, []);
+  }, [setSettings]);
 
-  const handleRenameChannel = useCallback((id: string, nextName: string, nextGroup?: string) => {
-    const trimmed = nextName.trim();
-    if (!trimmed) return;
-    const cleanGroup = nextGroup?.trim();
-    if (cleanGroup && cleanGroup !== '全部') {
-      setSettings((prev) => {
-        const isDefault = DEFAULT_GROUPS.includes(cleanGroup);
-        const hidden = prev.hiddenDefaultGroups ?? [];
-        const custom = prev.customGroups ?? [];
-        if (isDefault) {
-          if (!hidden.includes(cleanGroup)) return prev;
-          return { ...prev, hiddenDefaultGroups: hidden.filter((g) => g !== cleanGroup) };
-        }
-        if (custom.includes(cleanGroup)) return prev;
-        return { ...prev, customGroups: [...custom, cleanGroup] };
-      });
-    }
-    setChannels((prev) =>
-      prev.map((c) =>
-        c.id === id
-          ? {
-              ...c,
-              name: trimmed,
-              remarkLocked: trimmed !== c.name ? true : c.remarkLocked,
-              ...(cleanGroup && cleanGroup !== '全部'
-                ? {
-                    group: cleanGroup,
-                    groupLocked: cleanGroup !== c.group ? true : c.groupLocked,
-                  }
-                : {}),
-            }
-          : c
-      )
-    );
-    setSettings((prev) => {
-      if (!prev.panes.some((p) => p.channelId === id)) return prev;
-      return {
-        ...prev,
-        panes: prev.panes.map((p) =>
-          p.channelId === id ? { ...p, title: trimmed } : p
-        ),
+  const handleRenameChannel = useCallback((channelId: string, name: string, group?: string) => {
+    if (name.trim()) submitLibraryOperation({ type: 'rename-channel', channelId, name, group });
+  }, [submitLibraryOperation]);
+
+  const handleRoomMeta = useCallback(
+    (binding: PaneRoomBinding, result: DirectStreamResult) => {
+      const { slotIndex, navigationGeneration, channelId, expectedUrl, platform, roomId } = binding;
+      const pane = settingsRef.current.panes[slotIndex];
+      if (paneNavigation.getGeneration(slotIndex) !== navigationGeneration ||
+          pane?.channelId !== channelId || pane.url !== expectedUrl || pane.platform !== platform) return;
+
+      const channel = channelsRef.current.find((item) => item.id === channelId);
+      if (!channel || channel.platform !== platform || channel.roomId !== roomId || channel.url !== expectedUrl) return;
+      const { playerObservation, category, title, anchorName, hostId, status } = result;
+      if (!playerObservation) return;
+      if (status === 'live' || status === 'offline') {
+        void window.livehub.reportPlayerLiveStatus({
+          channelId, platform, roomId, expectedUrl, status, title, anchorName, hostId, category,
+          observation: playerObservation,
+        }).catch(() => {});
+      }
+      const entry = {
+        channelId, expectedPlatform: platform, expectedRoomId: roomId, expectedUrl,
+        expectedTargetVersion: playerObservation.targetVersion,
+        category, liveTitle: category ? title : undefined, anchorName, hostId,
       };
-    });
-  }, []);
-
-  const handleDetectedCategory = useCallback(
-    (
-      channelId: string,
-      roomId: string,
-      category?: string,
-      title?: string,
-      anchorName?: string,
-      hostId?: string,
-      detectedStatus?: DirectStreamResult['status']
-    ) => {
-      if (!channelId || (!category && !hostId && !anchorName && !detectedStatus)) return;
-      const currentTarget = channelsRef.current.find((c) => c.id === channelId);
-      if (!currentTarget || currentTarget.roomId !== roomId) return;
-
-      const resolvedStatus: LiveStatusState | undefined =
-        detectedStatus === 'live'
-          ? 'live'
-          : detectedStatus === 'offline'
-            ? 'offline'
-            : undefined;
-
-      setLiveStatuses((prev) => {
-        const existing = prev[channelId];
-        const nextStatus = resolvedStatus ?? existing?.status;
-        if (!nextStatus) return prev;
-        if (
-          existing &&
-          existing.status === nextStatus &&
-          (!category || existing.category === category) &&
-          (!hostId || existing.hostId === hostId) &&
-          (!anchorName || existing.anchorName === anchorName) &&
-          (!title || existing.title === title)
-        ) {
-          return prev;
-        }
-        return {
-          ...prev,
-          [channelId]: {
-            status: nextStatus,
-            roomId,
-            hostId: hostId || existing?.hostId,
-            title: title || existing?.title,
-            anchorName: anchorName || existing?.anchorName,
-            category: category || existing?.category,
-            checkedAt: Date.now(),
-          },
-        };
-      });
-      setChannels((prev) => {
-        const target = prev.find((c) => c.id === channelId);
-        if (!target || target.roomId !== roomId) return prev;
-        let updated = target;
-        let changed = false;
-
-        const cleanHostId =
-          target.platform === 'xiaohongshu' ? sanitizeXiaohongshuHostId(hostId) : undefined;
-        if (cleanHostId && !updated.hostId) {
-          updated = { ...updated, hostId: cleanHostId };
-          changed = true;
-        }
-
-        const cleanAnchor = anchorName?.trim();
-        if (
-          cleanAnchor &&
-          !updated.remarkLocked &&
-          isPlaceholderChannelName(updated) &&
-          updated.name !== cleanAnchor
-        ) {
-          updated = { ...updated, name: cleanAnchor };
-          changed = true;
-        }
-
-        if (!updated.groupLocked && category) {
-          const visibleGroups = getVisibleGroups(
-            settingsRef.current.customGroups,
-            settingsRef.current.hiddenDefaultGroups,
-            prev
-          );
-          const matched = matchChannelGroup(
-            { category, title, anchorName: cleanAnchor || updated.name },
-            visibleGroups
-          );
-          if (matched && matched !== updated.group) {
-            updated = { ...updated, group: matched };
-            changed = true;
-          }
-        }
-        return changed ? prev.map((c) => (c.id === channelId ? updated : c)) : prev;
-      });
+      const { customGroups, hiddenDefaultGroups } = latestLibraryRef.current ?? settingsRef.current;
+      const groups = getVisibleGroups(customGroups, hiddenDefaultGroups, channelsRef.current);
+      if (enrichLibraryChannel(channel, entry, groups) !== channel) {
+        submitLibraryOperation({ type: 'enrich-channel-meta', ...entry });
+      }
     },
-    []
+    [paneNavigation, submitLibraryOperation]
   );
 
   const handleAddGroup = useCallback((name: string) => {
-    const trimmed = name.trim().slice(0, 12);
-    if (!trimmed || trimmed === '全部') return;
-    setSettings((prev) => {
-      const hidden = prev.hiddenDefaultGroups ?? [];
-      if (DEFAULT_GROUPS.includes(trimmed)) {
-        if (!hidden.includes(trimmed)) return prev;
-        return {
-          ...prev,
-          hiddenDefaultGroups: hidden.filter((g) => g !== trimmed),
-        };
-      }
-      const existing = prev.customGroups ?? [];
-      if (existing.includes(trimmed)) return prev;
-      return { ...prev, customGroups: [...existing, trimmed] };
-    });
-  }, []);
+    submitLibraryOperation({ type: 'create-group', name });
+  }, [submitLibraryOperation]);
 
   const handleRemoveGroup = useCallback((name: string) => {
-    if (!name || name === '全部') return;
-    const curSettings = settingsRef.current;
-    const isDefault = DEFAULT_GROUPS.includes(name);
-    const nextHidden = isDefault
-      ? Array.from(new Set([...(curSettings.hiddenDefaultGroups ?? []), name]))
-      : (curSettings.hiddenDefaultGroups ?? []);
-    const nextCustom = (curSettings.customGroups ?? []).filter((g) => g !== name);
-    const remaining = getVisibleGroups(
-      nextCustom,
-      nextHidden,
-      channelsRef.current.filter((c) => c.group !== name)
-    ).filter((g) => g !== '全部');
-    const fallbackGroup = getFallbackGroup(remaining);
+    submitLibraryOperation({ type: 'delete-group', name });
+  }, [submitLibraryOperation]);
 
-    setSettings((prev) => ({
-      ...prev,
-      customGroups: (prev.customGroups ?? []).filter((g) => g !== name),
-      hiddenDefaultGroups: isDefault
-        ? Array.from(new Set([...(prev.hiddenDefaultGroups ?? []), name]))
-        : prev.hiddenDefaultGroups,
-    }));
-    setChannels((prev) =>
-      prev.map((c) => (c.group === name ? { ...c, group: fallbackGroup } : c))
-    );
-  }, []);
-
-  const handleRenameGroup = useCallback((oldName: string, nextNameRaw: string) => {
-    const nextName = nextNameRaw.trim().slice(0, 12);
-    if (!oldName || oldName === '全部' || !nextName || nextName === '全部' || oldName === nextName) {
-      return;
-    }
-    setSettings((prev) => {
-      const oldIsDefault = DEFAULT_GROUPS.includes(oldName);
-      const nextIsDefault = DEFAULT_GROUPS.includes(nextName);
-      let nextHidden = [...(prev.hiddenDefaultGroups ?? [])];
-      let nextCustom = [...(prev.customGroups ?? [])];
-
-      if (oldIsDefault) {
-        if (!nextHidden.includes(oldName)) nextHidden.push(oldName);
-        if (nextIsDefault) {
-          nextHidden = nextHidden.filter((g) => g !== nextName);
-        } else if (!nextCustom.includes(nextName)) {
-          nextCustom.push(nextName);
-        }
-      } else {
-        if (nextIsDefault) {
-          nextCustom = nextCustom.filter((g) => g !== oldName);
-          nextHidden = nextHidden.filter((g) => g !== nextName);
-        } else {
-          const idx = nextCustom.indexOf(oldName);
-          if (idx !== -1) {
-            nextCustom[idx] = nextName;
-            nextCustom = Array.from(new Set(nextCustom));
-          } else if (!nextCustom.includes(nextName)) {
-            nextCustom.push(nextName);
-          }
-        }
-      }
-
-      return {
-        ...prev,
-        customGroups: nextCustom,
-        hiddenDefaultGroups: nextHidden,
-      };
-    });
-    setChannels((prev) =>
-      prev.map((c) => (c.group === oldName ? { ...c, group: nextName } : c))
-    );
-  }, []);
+  const handleRenameGroup = useCallback((oldName: string, newName: string) => {
+    submitLibraryOperation({ type: 'rename-group', oldName, newName });
+  }, [submitLibraryOperation]);
 
   const handleRestoreDefaultGroups = useCallback(() => {
-    setSettings((prev) => ({
-      ...prev,
-      hiddenDefaultGroups: [],
-    }));
-  }, []);
+    submitLibraryOperation({ type: 'restore-default-groups' });
+  }, [submitLibraryOperation]);
 
   const handleImportChannels = useCallback(
-    (imported: Channel[], importedGroups: string[] = []) => {
-      const { toAdd, added, skipped } = mergeImportedChannels(channelsRef.current, imported);
-
-      if (toAdd.length > 0) {
-        setChannels((prev) => [...toAdd, ...prev]);
-        void refreshLiveStatuses(toAdd);
-      }
-
-      const defaultSet = new Set(DEFAULT_GROUPS);
-      const extraGroups = new Set<string>(importedGroups.filter((g) => g && !defaultSet.has(g)));
-      toAdd.forEach((c) => {
-        if (c.group && !defaultSet.has(c.group)) extraGroups.add(c.group);
+    async (imported: Channel[], importedGroups: string[] = []) => {
+      const previousIds = new Set(channelsRef.current.map((channel) => channel.id));
+      const result = await applyLibraryOperation({
+        type: 'import-channels', channels: imported, customGroups: importedGroups,
       });
-      if (extraGroups.size > 0) {
-        setSettings((prev) => {
-          const merged = Array.from(new Set([...(prev.customGroups ?? []), ...extraGroups]));
-          return { ...prev, customGroups: merged };
-        });
-      }
-
-      return { added, skipped };
+      if (!result.ok || !result.importCounts) throw new Error(result.error || '导入失败');
+      const added = result.snapshot.channels.filter((channel) => !previousIds.has(channel.id));
+      if (added.length) void refreshLiveStatuses(added);
+      return { ...result.importCounts, persisted: result.persisted };
     },
-    [refreshLiveStatuses]
+    [applyLibraryOperation, refreshLiveStatuses]
   );
 
   const handleToggleMute = useCallback((slotIndex: number) => {
@@ -1426,6 +1147,7 @@ export function App() {
   }, []);
 
   const handleClearPane = useCallback((slotIndex: number) => {
+    paneNavigation.invalidate(slotIndex);
     setMaximizedSlotIndex((cur) => (cur === slotIndex ? null : cur));
     setFullscreenSlotIndex((cur) => {
       if (cur === slotIndex) {
@@ -1453,7 +1175,7 @@ export function App() {
           : p
       ),
     }));
-  }, []);
+  }, [paneNavigation]);
 
   const handleSwapPanes = useCallback((fromSlot: number, toSlot: number) => {
     if (fromSlot === toSlot) return;
@@ -1466,6 +1188,8 @@ export function App() {
         return;
       }
     }
+    paneNavigation.invalidate(fromSlot);
+    paneNavigation.invalidate(toSlot);
     setSettings((prev) => {
       const a = prev.panes[fromSlot];
       const b = prev.panes[toSlot];
@@ -1495,7 +1219,7 @@ export function App() {
       return cur;
     });
     setActiveSlotIndex(toSlot);
-  }, [handlePromoteStageMain]);
+  }, [handlePromoteStageMain, paneNavigation]);
 
   const handleUpdateCastConfig = useCallback(async (patch: CastConfigPatch, desktopSettings?: AppSettings) => {
     if (typeof window.livehub?.updateCastConfig !== 'function') return;
@@ -1503,7 +1227,7 @@ export function App() {
     const desktopState = desktopSettings && {
       channels: channelsRef.current,
       settings: desktopSettings,
-      revision: stateRevisionRef.current,
+      revision: persistableSnapshotRef.current?.revision,
     };
     const next = await window.livehub.updateCastConfig(patch, desktopState);
     setCastStatus(next);
@@ -1526,13 +1250,14 @@ export function App() {
   }, []);
 
   const clearHiddenSlots = useCallback((nextCount: number) => {
+    for (let slot = nextCount; slot < settingsRef.current.panes.length; slot += 1) paneNavigation.invalidate(slot);
     watchStatsTracker.clearInactiveSlotsFrom(nextCount);
     setMaximizedSlotIndex((cur) => (cur !== null && cur >= nextCount ? null : cur));
     if (fullscreenSlotRef.current !== null && fullscreenSlotRef.current >= nextCount) {
       exitSlotFullscreen();
     }
     setActiveSlotIndex((cur) => (cur >= nextCount ? 0 : cur));
-  }, [exitSlotFullscreen]);
+  }, [exitSlotFullscreen, paneNavigation]);
 
   const handleChangeStageDockCount = useCallback((delta: -1 | 1) => {
     const current = settingsRef.current;
@@ -1543,6 +1268,10 @@ export function App() {
 
     const result = resizeStageDockInSettings(current, nextDockCount, stageDockOrder);
     const { migratedSlots, nextVisibleCount } = result;
+    if (nextDockCount < dockCount) {
+      for (let slot = nextVisibleCount; slot < current.panes.length; slot += 1) paneNavigation.invalidate(slot);
+      if (migratedSlots) paneNavigation.invalidate(migratedSlots.to);
+    }
     let castTarget: number | null = null;
     if (castStatus?.listening && migratedSlots) {
       if (castStatus.targetSlotIndex === migratedSlots.from) castTarget = migratedSlots.to;
@@ -1572,7 +1301,7 @@ export function App() {
         console.error('缩减副屏后更新投屏目标失败', error);
       });
     }
-  }, [castStatus, exitSlotFullscreen, handleUpdateCastConfig, stageDockOrder]);
+  }, [paneNavigation, castStatus, exitSlotFullscreen, handleUpdateCastConfig, stageDockOrder]);
 
   const handleChangeLayout = useCallback((layout: LayoutMode) => {
     const current = settingsRef.current;
@@ -1629,6 +1358,15 @@ export function App() {
     if (entering) {
       setActiveSlotIndex(slotIndex);
     }
+  }, []);
+
+  const handleChangeRoomPlaybackDelay = useCallback((update: RoomPlaybackDelayUpdate) => {
+    setSettings((prev) => {
+      const delays = updateRoomPlaybackDelay(prev.roomPlaybackDelaySeconds, update);
+      return delays === prev.roomPlaybackDelaySeconds
+        ? prev
+        : { ...prev, roomPlaybackDelaySeconds: delays };
+    });
   }, []);
 
   const handleChangeSplitRatios = useCallback((splitRatios: SplitRatios) => {
@@ -1748,6 +1486,11 @@ export function App() {
     if (typeof window.livehub?.refreshRemotePairingQr !== 'function') return;
     const next = await window.livehub.refreshRemotePairingQr();
     setCastStatus(next);
+  }, []);
+
+  const handleRefreshPadQr = useCallback(async () => {
+    if (typeof window.livehub?.refreshPadPairingQr !== 'function') return;
+    setCastStatus(await window.livehub.refreshPadPairingQr());
   }, []);
 
   const handleRespondCastPairing = useCallback(async (requestId: string, approve: boolean) => {
@@ -1892,6 +1635,19 @@ export function App() {
     handleToggleSolo,
     handleToggleMute,
   ]);
+
+  if (stateReadOnly && !hydrated) {
+    return (
+      <div className="app-shell">
+        <div className="boot-curtain" role="status">
+          <div className="boot-emblem">
+            <div className="boot-title">状态文件暂时无法读取</div>
+            <div className="boot-sub">原文件已受到保护。应用会自动重试读取。</div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -2038,6 +1794,12 @@ export function App() {
         }}
       />
 
+      {stateWriteFailed && (
+        <div role="status" className="state-persistence-warning">
+          改动已应用，暂时无法写入磁盘。应用会自动重试保存。
+        </div>
+      )}
+
       <div className={`workspace ${settings.sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
         <div className={`sidebar-shell ${settings.sidebarCollapsed ? 'collapsed' : ''}`}>
           <Sidebar
@@ -2095,8 +1857,9 @@ export function App() {
           onToggleMaximize={handleToggleMaximize}
           onToggleFullscreen={handleToggleFullscreen}
           onWebviewHtmlFullscreenChange={handleWebviewHtmlFullscreenChange}
-          onDetectedCategory={handleDetectedCategory}
-          onBookmarkFromPane={(ch, slotIdx) => handleAddChannel(ch, false, slotIdx)}
+          onDetectedCategory={handleRoomMeta}
+          onBookmarkFromPane={handleBookmarkFromPane}
+          getPaneNavigationGeneration={getPaneNavigationGeneration}
           onChangeSplitRatios={handleChangeSplitRatios}
           onLoadUrlInPane={loadUrlInPane}
           onLoadChannelInPane={loadChannelInPane}
@@ -2106,6 +1869,7 @@ export function App() {
           onToggleMode={handleToggleMode}
           onUpdateTitle={handleUpdateTitle}
           onUpdatePanePrefs={handleUpdatePanePrefs}
+          onChangeRoomPlaybackDelay={handleChangeRoomPlaybackDelay}
           onClearPane={handleClearPane}
           onSwapPanes={handleSwapPanes}
           onLoginPlatform={handleLoginPlatform}
@@ -2199,7 +1963,8 @@ export function App() {
           <Tv size={18} style={{ color: 'var(--accent-text)', flexShrink: 0 }} />
           <div className="cast-floating-pairing-text">
             <strong>
-              {castStatus!.pendingPairings[0].role === 'tv' ? '电视大屏' : '手机遥控器'}请求接入 ·
+              {castStatus!.pendingPairings[0].role === 'tv' ? '电视大屏请求接入'
+                : castStatus!.pendingPairings[0].role === 'pad' ? '平板端请求配对' : '手机遥控器请求接入'} ·
               配对码 {castStatus!.pendingPairings[0].code}
             </strong>
             <span>
@@ -2230,6 +1995,7 @@ export function App() {
           onClose={() => setCastModalOpen(false)}
           onUpdateConfig={handleUpdateCastConfig}
           onRefreshRemoteQr={handleRefreshRemoteQr}
+          onRefreshPadQr={handleRefreshPadQr}
           onRespondPairing={handleRespondCastPairing}
           onRevokeDevice={handleRevokeCastDevice}
           onStopAll={handleStopAllCasting}

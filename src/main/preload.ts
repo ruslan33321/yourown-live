@@ -11,7 +11,9 @@ import type {
   DanmakuStatusEvent,
   DiagnosticLogEntry,
   DirectStreamRequest,
+  LibrarySyncSnapshot,
   LiveHubAPI,
+  LiveStatusSyncPacket,
   LiveStatusCheckItem,
   PersistedState,
   PlatformId,
@@ -27,7 +29,29 @@ import type {
 const api: LiveHubAPI = {
   platform: process.platform,
   loadState: () => ipcRenderer.invoke('livehub:load-state'),
+  onStateReadOnlyRecovery: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, readOnly: boolean) => callback(readOnly);
+    ipcRenderer.on('livehub:state-read-only-recovery', listener);
+    return () => ipcRenderer.removeListener('livehub:state-read-only-recovery', listener);
+  },
   saveState: (state: PersistedState) => ipcRenderer.invoke('livehub:save-state', state),
+  onStatePersistenceStatus: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, failed: boolean) => callback(failed);
+    ipcRenderer.on('livehub:state-persistence-status', listener);
+    return () => ipcRenderer.removeListener('livehub:state-persistence-status', listener);
+  },
+  applyLibraryOperation: (op) => ipcRenderer.invoke('livehub:apply-library-op', op),
+  onLibrarySync: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, snapshot: LibrarySyncSnapshot) => callback(snapshot);
+    ipcRenderer.on('livehub:library-sync', listener);
+    return () => ipcRenderer.removeListener('livehub:library-sync', listener);
+  },
+  reportPlayerLiveStatus: (report) => ipcRenderer.invoke('livehub:report-player-live-status', report),
+  onLiveStatusesSync: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, packet: LiveStatusSyncPacket) => callback(packet);
+    ipcRenderer.on('livehub:live-statuses-sync', listener);
+    return () => ipcRenderer.removeListener('livehub:live-statuses-sync', listener);
+  },
   loadWatchStats: () => ipcRenderer.invoke('livehub:load-watch-stats'),
   saveWatchStats: (stats: WatchStatsStore, options?: WatchStatsSaveOptions) =>
     ipcRenderer.invoke('livehub:save-watch-stats', stats, options),
@@ -114,6 +138,7 @@ const api: LiveHubAPI = {
   updateCastConfig: (patch: CastConfigPatch, desktopState?: PersistedState) =>
     ipcRenderer.invoke('livehub:cast-update-config', patch, desktopState),
   refreshRemotePairingQr: () => ipcRenderer.invoke('livehub:cast-refresh-remote-qr'),
+  refreshPadPairingQr: () => ipcRenderer.invoke('livehub:cast-refresh-pad-qr'),
   respondCastPairing: (requestId: string, approve: boolean) =>
     ipcRenderer.invoke('livehub:cast-respond-pairing', requestId, approve),
   revokeCastDevice: (deviceId: string) =>

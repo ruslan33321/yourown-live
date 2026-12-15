@@ -8,6 +8,7 @@ import {
   RefreshCw,
   ShieldCheck,
   Smartphone,
+  Tablet,
   Trash2,
   Tv,
   Wifi,
@@ -24,6 +25,7 @@ interface CastModalProps {
   onClose: () => void;
   onUpdateConfig: (patch: CastConfigPatch) => Promise<void>;
   onRefreshRemoteQr: () => Promise<void>;
+  onRefreshPadQr?: () => Promise<void>;
   onRespondPairing: (requestId: string, approve: boolean) => Promise<void>;
   onRevokeDevice: (deviceId: string) => Promise<void>;
   onStopAll: () => Promise<void>;
@@ -55,6 +57,7 @@ export function CastModal({
   onClose,
   onUpdateConfig,
   onRefreshRemoteQr,
+  onRefreshPadQr,
   onRespondPairing,
   onRevokeDevice,
   onStopAll,
@@ -66,7 +69,7 @@ export function CastModal({
 
   const [portDraft, setPortDraft] = useState<string>(() => String(status?.port ?? 19527));
   const [busy, setBusy] = useState(false);
-  const [copiedKey, setCopiedKey] = useState<'tv' | 'remote' | null>(null);
+  const [copiedKey, setCopiedKey] = useState<'tv' | 'pad' | 'remote' | null>(null);
 
   useEffect(() => {
     if (status?.port) {
@@ -121,6 +124,9 @@ export function CastModal({
     [status?.remotePairingUrl]
   );
 
+  const padQrUri = useMemo(() => makeQrDataUri(status?.padPairingUrl ?? null), [status?.padPairingUrl]);
+  const pairedPads = (status?.pairedDevices ?? []).filter((device) => device.role === 'pad');
+
   const pairedRemotes = useMemo(
     () => (status?.pairedDevices ?? []).filter((d) => d.role === 'remote'),
     [status?.pairedDevices]
@@ -128,7 +134,7 @@ export function CastModal({
 
   const bossLabel = formatBossKeyShortcut(bossKeyShortcut, window.livehub?.platform) || '老板键';
 
-  const handleCopy = async (text: string | null, key: 'tv' | 'remote') => {
+  const handleCopy = async (text: string | null, key: 'tv' | 'pad' | 'remote') => {
     if (!text) return;
     try {
       await navigator.clipboard.writeText(text);
@@ -189,7 +195,7 @@ export function CastModal({
             </span>
             <div className="cast-header-text">
               <h2 id="cast-modal-title">
-                <span>电视大屏投屏与手机遥控</span>
+                <span>大屏投屏 · 平板伴侣 · 手机遥控</span>
                 {status?.listening ? (
                   <span
                     className={`cast-status-chip ${
@@ -209,7 +215,7 @@ export function CastModal({
                   <span className="cast-status-chip">默认关闭 · 仅本地可开</span>
                 )}
               </h2>
-              <p>五大直播平台纯净流免安装上大屏 · 原生弹幕同屏 · 手机扫码秒变选台遥控器</p>
+              <p>同一局域网内，可投屏到电视、用平板多屏看播，或用手机控制电脑。</p>
             </div>
           </div>
           <button
@@ -238,7 +244,7 @@ export function CastModal({
                   <span className="cast-pending-code">{req.code}</span>
                   <div className="cast-pending-meta">
                     <strong>
-                      {req.role === 'tv' ? '电视大屏请求配对' : '手机遥控器请求配对'} ·{' '}
+                      {req.role === 'tv' ? '电视大屏请求配对' : req.role === 'pad' ? '平板端请求配对' : '手机遥控器请求配对'} ·{' '}
                       {req.deviceHint}
                     </strong>
                     <span>
@@ -347,13 +353,12 @@ export function CastModal({
 
         {status?.listening ? (
           <>
-            <div className="cast-dual-grid">
-              {/* Card 1: TV Receiver */}
+            <div className="cast-triple-grid">
               <div className="cast-panel-card">
                 <div className="cast-panel-head">
                   <div className="cast-panel-title">
                     <Tv size={15} style={{ color: 'var(--accent-text)' }} />
-                    <span>1. 电视浏览器打开大屏端</span>
+                    <span>TV 大屏接收端</span>
                   </div>
                   <span className="cast-status-chip">单画面纯净直连</span>
                 </div>
@@ -478,12 +483,72 @@ export function CastModal({
                 )}
               </div>
 
-              {/* Card 2: Mobile QR Remote */}
+              <div className="cast-panel-card">
+                <div className="cast-panel-head">
+                  <div className="cast-panel-title">
+                    <Tablet size={15} style={{ color: 'var(--accent-text)' }} />
+                    <span>Pad 平板工作台</span>
+                  </div>
+                  {onRefreshPadQr && (
+                    <button type="button" className="icon-btn" disabled={busy}
+                      onClick={() => void runAction(onRefreshPadQr)}
+                    >
+                      <RefreshCw size={12} />
+                      <span>刷新二维码</span>
+                    </button>
+                  )}
+                </div>
+                <div className="cast-qr-row">
+                  <div className="cast-qr-box">
+                    {padQrUri
+                      ? <img className="cast-qr-img" src={padQrUri} alt="平板一次性配对二维码" />
+                      : <span>…</span>}
+                  </div>
+                  <div className="cast-qr-guide">
+                    <p>连接同一 Wi-Fi 后扫码，或打开地址并核对 6 位配对码。</p>
+                    <p>共享主播库，独立播放最多 3 路直播。</p>
+                  </div>
+                </div>
+                <div className="cast-url-box">
+                  <code className="cast-url-code">{status.padUrl}</code>
+                  <button type="button" className="icon-btn" disabled={!status.padUrl}
+                    onClick={() => void handleCopy(status.padUrl, 'pad')}
+                  >
+                    {copiedKey === 'pad' ? <Check size={12} /> : <Copy size={12} />}
+                    <span>{copiedKey === 'pad' ? '已复制' : '复制'}</span>
+                  </button>
+                </div>
+                <div className="cast-device-list">
+                  {pairedPads.length === 0 && <div className="cast-empty-device">暂无已配对平板</div>}
+                  {pairedPads.map((device) => (
+                    <div key={device.deviceId} className="cast-device-row">
+                      <div className="cast-device-meta">
+                        <div className="cast-device-name">
+                          <span>{device.deviceHint}</span>
+                          <span className={`cast-status-chip ${device.connected ? 'is-live' : ''}`}>
+                            {device.connected ? '在线' : '离线'}
+                          </span>
+                        </div>
+                        <span className="cast-device-sub">
+                          IP {device.ip}{device.connected ? ` · ${device.activeSlotCount ?? 0} 路播放中` : ''}
+                        </span>
+                      </div>
+                      <button type="button" className="icon-btn" disabled={busy}
+                        onClick={() => void runAction(() => onRevokeDevice(device.deviceId))}
+                      >
+                        <Trash2 size={12} />
+                        <span>撤销</span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
               <div className="cast-panel-card">
                 <div className="cast-panel-head">
                   <div className="cast-panel-title">
                     <Smartphone size={15} style={{ color: 'var(--accent-text)' }} />
-                    <span>2. 手机扫码当遥控器</span>
+                    <span>手机遥控器</span>
                   </div>
                   <button
                     type="button"

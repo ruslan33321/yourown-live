@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import zlib from 'node:zlib';
 import { BrowserWindow, type Session } from 'electron';
@@ -30,9 +31,11 @@ import {
 } from '../shared/superchat';
 import { getDirectDanmakuMaxLength, supportsDirectDanmaku, supportsDirectDanmakuSend } from '../shared/platforms';
 import { recordDiagnostic } from './diagnostics';
-import { DouyuDanmakuSender } from './douyu-danmaku-sender';
+import {
+  DANMAKU_SEND_CANCELLED, DouyuDanmakuSender, isDanmakuSendValid, type DanmakuSendOptions,
+} from './douyu-danmaku-sender';
 import { getNativeCore, type LiveHubNativeBinding, type NativeSuperChatItem } from './native-core';
-import { resolveDouyuRealRid } from './stream-extractor';
+import { resolveDouyuRealRid, withRequestDeadline } from './stream-extractor';
 import {
   decodeBilibiliPacketWithSc,
   decodeDouyuFrameWithSc,
@@ -80,6 +83,15 @@ async function fetchWithTimeout(
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function fetchJsonWithTimeout<T>(
+  url: string, init: RequestInit, timeoutMs = 7000, parentSignal?: AbortSignal
+): Promise<T> {
+  return withRequestDeadline(timeoutMs, async signal => {
+    const response = await fetch(url, { ...init, signal });
+    return await response.json() as T;
+  }, parentSignal);
 }
 
 // ==================== Minimal Protobuf Wire Codec (Douyin) ====================
@@ -346,19 +358,20 @@ async function signDouyinWsStub(
 let cachedBiliWbi: { imgKey: string; subKey: string; buvid3: string; expiresAt: number } | null =
   null;
 
-async function getBiliWbiInfo(): Promise<{ imgKey: string; subKey: string; buvid3: string }> {
+async function getBiliWbiInfo(signal?: AbortSignal): Promise<{ imgKey: string; subKey: string; buvid3: string }> {
   const now = Date.now();
   if (cachedBiliWbi && now < cachedBiliWbi.expiresAt) return cachedBiliWbi;
 
   const [nav, spi] = await Promise.all([
-    fetchWithTimeout('https://api.bilibili.com/x/web-interface/nav', {
+    fetchJsonWithTimeout<{ data?: { wbi_img?: { img_url?: string; sub_url?: string } } }>(
+      'https://api.bilibili.com/x/web-interface/nav',
+      { headers: { 'User-Agent': DESKTOP_UA } },
+      7000,
+      signal
+    ),
+    fetchJsonWithTimeout<{ data?: { b_3?: string } }>('https://api.bilibili.com/x/frontend/finger/spi', {
       headers: { 'User-Agent': DESKTOP_UA },
-    }).then((r) => r.json()) as Promise<{
-      data?: { wbi_img?: { img_url?: string; sub_url?: string } };
-    }>,
-    fetchWithTimeout('https://api.bilibili.com/x/frontend/finger/spi', {
-      headers: { 'User-Agent': DESKTOP_UA },
-    }).then((r) => r.json()) as Promise<{ data?: { b_3?: string } }>,
+    }, 7000, signal),
   ]);
 
   const imgKey = (nav?.data?.wbi_img?.img_url || '').split('/').pop()?.split('.')[0] || '';
@@ -395,6 +408,32 @@ export interface DanmakuLeaseDescriptor {
   kind: 'desktop' | 'cast';
   slotIndex: number;
   receiverId?: string;
+  includeSelfMark?: boolean;
+  structuredSuperChat?: boolean;
+}
+
+export interface DanmakuLeaseBinding {
+  leaseGeneration: number;
+  deliveryRoomKey: string;
+}
+
+type CastLeaseCallback<T> = (
+  lease: DanmakuLeaseDescriptor, leaseGeneration: number, deliveryRoomKey: string, event: T
+) => void;
+
+interface CastDanmakuCallbacks {
+  emitCastBatch?: (receiverId: string, roomKey: string, batch: DanmakuMessage[]) => void;
+  emitCastStatus?: (receiverId: string, ev: DanmakuStatusEvent) => void;
+  emitCastLeaseBatch?: CastLeaseCallback<DanmakuMessage[]>;
+  emitCastLeaseStatus?: CastLeaseCallback<DanmakuStatusEvent>;
+  emitCastSuperChat?: CastLeaseCallback<SuperChatEvent>;
+}
+
+interface DanmakuManagerOptions extends CastDanmakuCallbacks {
+  emitSuperChat?: (ev: SuperChatEvent) => void;
+  emitStatus?: (ev: DanmakuStatusEvent) => void;
+  getSession?: () => Session;
+  sendMinIntervalMs?: number;
 }
 
 interface ActiveRoomDanmaku {
@@ -433,6 +472,7 @@ interface RoomSuperChatStore {
 
 interface PendingSuperChatLeaseBucket {
   lease: DanmakuLeaseDescriptor;
+  deliveryRoomKey: string;
   platform: PlatformId;
   roomKey: string;
   leaseGeneration: number;
@@ -505,12 +545,14 @@ export class DanmakuManager {
   private canonicalByRoomKey = new Map<string, string>();
   private roomSuperChats = new Map<string, RoomSuperChatStore>();
   private biliRealRidCache = new Map<string, number>();
+  private sendBudgets = new Map<PlatformId, { tail: Promise<void>; nextSendAt: number }>();
+  private readonly sendMinIntervalMs: number;
   private seq = 0;
   private msgSeq = 0;
   private scSeq = 0;
   private pendingByLease = new Map<
     string,
-    { lease: DanmakuLeaseDescriptor; roomKey: string; messages: DanmakuMessage[] }
+    { lease: DanmakuLeaseDescriptor; roomKey: string; leaseGeneration: number; messages: DanmakuMessage[] }
   >();
   private pendingScByLease = new Map<string, PendingSuperChatLeaseBucket>();
   private flushTimer: NodeJS.Timeout | null = null;
@@ -524,55 +566,39 @@ export class DanmakuManager {
   private scFlushTimer: NodeJS.Timeout | null = null;
   private rendererHidden = false;
   private rendererHiddenSince = 0;
+  private canonicalUpgradesWhileHidden = new Set<string>();
   private emitBatch: (batch: DanmakuMessage[]) => void;
   private emitSuperChat?: (ev: SuperChatEvent) => void;
   private emitStatus?: (ev: DanmakuStatusEvent) => void;
-  private emitCastBatch?: (receiverId: string, roomKey: string, batch: DanmakuMessage[]) => void;
-  private emitCastStatus?: (receiverId: string, ev: DanmakuStatusEvent) => void;
+  private castCallbacks: CastDanmakuCallbacks;
   private getSession?: () => Session;
 
   constructor(
-    emitBatchOrOpts:
-      | ((batch: DanmakuMessage[]) => void)
-      | {
-          emitBatch: (batch: DanmakuMessage[]) => void;
-          emitSuperChat?: (ev: SuperChatEvent) => void;
-          emitStatus?: (ev: DanmakuStatusEvent) => void;
-          emitCastBatch?: (receiverId: string, roomKey: string, batch: DanmakuMessage[]) => void;
-          emitCastStatus?: (receiverId: string, ev: DanmakuStatusEvent) => void;
-          getSession?: () => Session;
-        },
-    options?: {
-      emitSuperChat?: (ev: SuperChatEvent) => void;
-      emitStatus?: (ev: DanmakuStatusEvent) => void;
-      emitCastBatch?: (receiverId: string, roomKey: string, batch: DanmakuMessage[]) => void;
-      emitCastStatus?: (receiverId: string, ev: DanmakuStatusEvent) => void;
-      getSession?: () => Session;
-    }
+    emitBatchOrOpts: ((batch: DanmakuMessage[]) => void) |
+      (DanmakuManagerOptions & { emitBatch: (batch: DanmakuMessage[]) => void }),
+    options: DanmakuManagerOptions = {}
   ) {
-    if (typeof emitBatchOrOpts === 'function') {
-      this.emitBatch = emitBatchOrOpts;
-      this.emitSuperChat = options?.emitSuperChat;
-      this.emitStatus = options?.emitStatus;
-      this.emitCastBatch = options?.emitCastBatch;
-      this.emitCastStatus = options?.emitCastStatus;
-      this.getSession = options?.getSession;
-    } else {
-      this.emitBatch = emitBatchOrOpts.emitBatch;
-      this.emitSuperChat = emitBatchOrOpts.emitSuperChat;
-      this.emitStatus = emitBatchOrOpts.emitStatus;
-      this.emitCastBatch = emitBatchOrOpts.emitCastBatch;
-      this.emitCastStatus = emitBatchOrOpts.emitCastStatus;
-      this.getSession = emitBatchOrOpts.getSession;
-    }
+    const opts = typeof emitBatchOrOpts === 'function' ? options : emitBatchOrOpts;
+    this.emitBatch = typeof emitBatchOrOpts === 'function' ? emitBatchOrOpts : emitBatchOrOpts.emitBatch;
+    this.emitSuperChat = opts.emitSuperChat;
+    this.emitStatus = opts.emitStatus;
+    this.castCallbacks = opts;
+    this.getSession = opts.getSession;
+    this.sendMinIntervalMs = opts.sendMinIntervalMs ?? 1000;
   }
 
-  public setCastCallbacks(callbacks: {
-    emitCastBatch?: (receiverId: string, roomKey: string, batch: DanmakuMessage[]) => void;
-    emitCastStatus?: (receiverId: string, ev: DanmakuStatusEvent) => void;
-  }): void {
-    this.emitCastBatch = callbacks.emitCastBatch;
-    this.emitCastStatus = callbacks.emitCastStatus;
+  public setCastCallbacks(callbacks: CastDanmakuCallbacks): void {
+    this.castCallbacks = callbacks;
+  }
+
+  private usesCastLeaseCallbacks(lease: DanmakuLeaseDescriptor): boolean {
+    return Boolean(lease.kind === 'cast' && this.castCallbacks.emitCastLeaseBatch &&
+      (lease.structuredSuperChat || lease.leaseId.startsWith('pad:')));
+  }
+
+  private isCurrentLeaseBinding(leaseId: string, generation: number, roomKey: string): boolean {
+    return this.leaseToRoomKey.get(leaseId) === roomKey &&
+      this.leaseGenerationById.get(leaseId) === generation;
   }
 
   public setLocalAuthorUid(platform: 'douyu' | 'bilibili', uid?: string): void {
@@ -585,7 +611,7 @@ export class DanmakuManager {
     this.rendererHidden = next;
     if (next) {
       this.rendererHiddenSince = Date.now();
-      for (const [leaseId, bucket] of Array.from(this.pendingByLease.entries())) {
+      for (const [leaseId, bucket] of this.pendingByLease) {
         if (bucket.lease.kind === 'desktop') {
           this.pendingByLease.delete(leaseId);
         }
@@ -594,8 +620,10 @@ export class DanmakuManager {
         clearTimeout(this.flushTimer);
         this.flushTimer = null;
       }
-      this.pendingScByLease.clear();
-      if (this.scFlushTimer) {
+      for (const [leaseId, bucket] of this.pendingScByLease) {
+        if (bucket.lease.kind === 'desktop') this.pendingScByLease.delete(leaseId);
+      }
+      if (this.pendingScByLease.size === 0 && this.scFlushTimer) {
         clearTimeout(this.scFlushTimer);
         this.scFlushTimer = null;
       }
@@ -605,17 +633,22 @@ export class DanmakuManager {
       const notifiedCanonical = new Set<string>();
       for (const room of this.rooms.values()) {
         if (room.leases.size === 0) continue;
+        const store = this.roomSuperChats.get(room.canonicalRoomKey);
         if (!notifiedCanonical.has(room.canonicalRoomKey)) {
           notifiedCanonical.add(room.canonicalRoomKey);
-          const store = this.roomSuperChats.get(room.canonicalRoomKey);
           if (store && (store.items.size > 0 || store.revision > 0)) {
-            this.queueSuperChatEventForCanonical(room.canonicalRoomKey, store, [], [], true);
+            this.queueSuperChatEvent(store, [], [...store.deletedIds], { resyncRequired: true, desktopOnly: true });
           }
         }
-        if (hiddenDuration >= 12_000 && room.refreshSuperChats) {
+        if (store?.revision === 0 && this.canonicalUpgradesWhileHidden.has(room.roomKey)) {
+          this.queueSuperChatEvent(store, [], [], { resyncRequired: true, desktopOnly: true, onlyRoom: room });
+        }
+        if (hiddenDuration >= 12_000 && room.refreshSuperChats &&
+            Array.from(room.leases.values()).some(lease => lease.kind === 'desktop')) {
           room.refreshSuperChats();
         }
       }
+      this.canonicalUpgradesWhileHidden.clear();
     }
   }
 
@@ -637,9 +670,11 @@ export class DanmakuManager {
 
   private notifyLeaseStatus(
     lease: DanmakuLeaseDescriptor,
+    roomKey: string,
     state: DanmakuStatusEvent['state'],
     platform?: PlatformId,
-    message?: string
+    message?: string,
+    leaseGeneration = this.leaseGenerationById.get(lease.leaseId) ?? 1
   ): void {
     const ev: DanmakuStatusEvent = {
       slotIndex: lease.slotIndex,
@@ -649,8 +684,10 @@ export class DanmakuManager {
     };
     if (lease.kind === 'desktop') {
       this.emitStatus?.(ev);
+    } else if (this.usesCastLeaseCallbacks(lease)) {
+      this.castCallbacks.emitCastLeaseStatus?.(lease, leaseGeneration, roomKey, ev);
     } else if (lease.receiverId) {
-      this.emitCastStatus?.(lease.receiverId, ev);
+      this.castCallbacks.emitCastStatus?.(lease.receiverId, ev);
     }
   }
 
@@ -662,7 +699,7 @@ export class DanmakuManager {
     entry.lastState = state;
     entry.lastMessage = message;
     for (const lease of entry.leases.values()) {
-      this.notifyLeaseStatus(lease, state, entry.platform, message);
+      this.notifyLeaseStatus(lease, entry.roomKey, state, entry.platform, message);
     }
   }
 
@@ -691,9 +728,11 @@ export class DanmakuManager {
 
     for (const lease of entry.leases.values()) {
       if (lease.kind === 'desktop' && this.rendererHidden) continue;
+      const leaseGeneration = this.leaseGenerationById.get(lease.leaseId) ?? 1;
+      const perLease = this.usesCastLeaseCallbacks(lease);
       let bucket = this.pendingByLease.get(lease.leaseId);
-      if (!bucket) {
-        bucket = { lease, roomKey: entry.roomKey, messages: [] };
+      if (!bucket || bucket.leaseGeneration !== leaseGeneration || bucket.roomKey !== entry.roomKey) {
+        bucket = { lease, roomKey: entry.roomKey, leaseGeneration, messages: [] };
         this.pendingByLease.set(lease.leaseId, bucket);
       }
       if (bucket.messages.length >= MAX_PER_SLOT_BATCH) {
@@ -712,7 +751,7 @@ export class DanmakuManager {
         // Whichever branch evicted something, one message is lost this flush.
         this.droppedSinceReport += 1;
       }
-      if (lease.kind === 'cast' && superChat) {
+      if (lease.kind === 'cast' && !lease.structuredSuperChat && superChat) {
         bucket.messages.push({
           id: `dm-${lease.slotIndex}-${seqId}`,
           slotIndex: lease.slotIndex,
@@ -730,7 +769,8 @@ export class DanmakuManager {
           user: cleanUser,
           text: cleanText,
           color,
-           ...(isSelf && lease.kind === 'desktop' ? { isSelf: true } : {}),
+          ...(lease.kind === 'desktop' || perLease ? { deliveryRoomKey: entry.roomKey } : {}),
+          ...(isSelf && (lease.kind === 'desktop' || lease.includeSelfMark) ? { isSelf: true } : {}),
           ...(superChat ? { superChat } : {}),
           ts,
         });
@@ -749,11 +789,17 @@ export class DanmakuManager {
           { receiverId: string; roomKey: string; messages: DanmakuMessage[] }
         >();
 
-        for (const { lease, roomKey, messages } of this.pendingByLease.values()) {
+        const buckets = Array.from(this.pendingByLease.values());
+        this.pendingByLease.clear();
+        for (const { lease, roomKey, leaseGeneration, messages } of buckets) {
           if (messages.length === 0) continue;
           if (lease.kind === 'desktop') {
             if (!this.rendererHidden) {
               desktopBatch.push(...messages);
+            }
+          } else if (this.usesCastLeaseCallbacks(lease)) {
+            if (this.isCurrentLeaseBinding(lease.leaseId, leaseGeneration, roomKey)) {
+              this.castCallbacks.emitCastLeaseBatch?.(lease, leaseGeneration, roomKey, messages);
             }
           } else if (lease.receiverId) {
             const key = `${lease.receiverId}|${roomKey}`;
@@ -765,7 +811,6 @@ export class DanmakuManager {
             group.messages.push(...messages);
           }
         }
-        this.pendingByLease.clear();
 
         if (this.droppedSinceReport > 0) {
           // Throttled: a sustained overflow would otherwise log every flush.
@@ -782,12 +827,8 @@ export class DanmakuManager {
         if (desktopBatch.length > 0) {
           this.emitBatch(desktopBatch);
         }
-        if (this.emitCastBatch) {
-          for (const { receiverId, roomKey, messages } of castByReceiverRoom.values()) {
-            if (messages.length > 0) {
-              this.emitCastBatch(receiverId, roomKey, messages);
-            }
-          }
+        for (const { receiverId, roomKey, messages } of castByReceiverRoom.values()) {
+          this.castCallbacks.emitCastBatch?.(receiverId, roomKey, messages);
         }
       }, 120);
     }
@@ -857,29 +898,46 @@ export class DanmakuManager {
 
     const prevStore = this.roomSuperChats.get(prevCanonical);
     const nextStore = this.getOrCreateSuperChatStore(nextCanonical, platform);
+    let storeChanged = false;
     if (prevStore && prevStore !== nextStore) {
       for (const id of prevStore.deletedIds) {
+        if (!nextStore.deletedIds.has(id)) storeChanged = true;
         nextStore.deletedIds.add(id);
-        nextStore.items.delete(id);
+        if (nextStore.items.delete(id)) storeChanged = true;
       }
       for (const [id, rec] of prevStore.items.entries()) {
         if (nextStore.deletedIds.has(id)) continue;
         const existing = nextStore.items.get(id);
         if (!existing || (existing.isJpn && !rec.isJpn)) {
+          storeChanged = true;
           nextStore.items.set(id, {
             item: { ...rec.item, roomKey: nextCanonical },
             isJpn: rec.isJpn,
           });
         }
       }
-      this.trimSuperChatStore(nextStore);
-      nextStore.revision += 1;
+      if (storeChanged) {
+        this.trimSuperChatStore(nextStore);
+        nextStore.revision += 1;
+      }
       this.roomSuperChats.delete(prevCanonical);
     }
 
-    if (nextStore.items.size > 0 || nextStore.revision > 0) {
-      this.queueSuperChatEventForCanonical(nextCanonical, nextStore, [], [], true);
+    if (this.rendererHidden && Array.from(entry.leases.values()).some(lease => lease.kind === 'desktop')) {
+      this.canonicalUpgradesWhileHidden.add(entry.roomKey);
     }
+    // 保留迁入新规范房间的排队投影，剔除合并后已撤回或淘汰的条目。
+    for (const leaseId of entry.leases.keys()) {
+      const bucket = this.pendingByLease.get(leaseId);
+      if (bucket) {
+        bucket.messages = bucket.messages.filter(message => !message.superChat || nextStore.items.has(message.superChat.id));
+      }
+    }
+    this.purgePendingDanmakuSuperChats(nextCanonical, nextStore.deletedIds);
+    this.queueSuperChatEvent(nextStore, [], [...nextStore.deletedIds], {
+      resyncRequired: true,
+      onlyRoom: storeChanged ? undefined : entry,
+    });
   }
 
   private trimSuperChatStore(store: RoomSuperChatStore): void {
@@ -899,24 +957,27 @@ export class DanmakuManager {
     }
   }
 
-  private queueSuperChatEventForCanonical(
-    canonicalRoomKey: string,
+  private queueSuperChatEvent(
     store: RoomSuperChatStore,
     upserts: SuperChatItem[],
     deletedIds: string[],
-    resyncRequired = false
+    { resyncRequired = false, desktopOnly = false, onlyRoom }: {
+      resyncRequired?: boolean;
+      desktopOnly?: boolean;
+      onlyRoom?: ActiveRoomDanmaku;
+    } = {}
   ): void {
-    if (!this.emitSuperChat) return;
     let queuedAny = false;
     const seenLeaseIds = new Set<string>();
 
-    // Broadcast to EVERY active room entry mapped to this canonical room (covers short + long ID aliases)
-    for (const room of this.rooms.values()) {
-      if (room.canonicalRoomKey !== canonicalRoomKey) continue;
+    // 规范房间的数据变化同步到所有别名，单个别名改绑时可只通知自己的租约。
+    for (const room of onlyRoom ? [onlyRoom] : this.rooms.values()) {
+      if (room.canonicalRoomKey !== store.canonicalRoomKey) continue;
       for (const lease of room.leases.values()) {
-        if (lease.kind !== 'desktop' || this.rendererHidden || seenLeaseIds.has(lease.leaseId)) {
-          continue;
-        }
+        const canReceive = lease.kind === 'desktop'
+          ? !this.rendererHidden && this.emitSuperChat
+          : !desktopOnly && lease.structuredSuperChat && this.castCallbacks.emitCastSuperChat;
+        if (!canReceive || seenLeaseIds.has(lease.leaseId)) continue;
         seenLeaseIds.add(lease.leaseId);
         const leaseGen = this.leaseGenerationById.get(lease.leaseId) ?? 1;
         let bucket = this.pendingScByLease.get(lease.leaseId);
@@ -927,6 +988,7 @@ export class DanmakuManager {
         ) {
           bucket = {
             lease,
+            deliveryRoomKey: room.roomKey,
             platform: store.platform,
             roomKey: store.canonicalRoomKey,
             leaseGeneration: leaseGen,
@@ -949,37 +1011,41 @@ export class DanmakuManager {
         }
         for (const delId of deletedIds) {
           bucket.upserts.delete(delId);
-          if (bucket.deletedIds.size >= MAX_ROOM_SUPER_CHATS) {
-            bucket.resyncRequired = true;
-          } else {
-            bucket.deletedIds.add(delId);
-          }
+          bucket.deletedIds.add(delId);
         }
         queuedAny = true;
       }
     }
 
     if (queuedAny && !this.scFlushTimer) {
-      this.scFlushTimer = setTimeout(() => {
-        this.scFlushTimer = null;
-        if (this.pendingScByLease.size === 0 || !this.emitSuperChat) return;
-        const buckets = Array.from(this.pendingScByLease.values());
-        this.pendingScByLease.clear();
-        for (const b of buckets) {
-          if (this.rendererHidden) continue;
-          const ev: SuperChatEvent = {
-            slotIndex: b.lease.slotIndex,
-            platform: b.platform,
-            roomKey: b.roomKey,
-            leaseGeneration: b.leaseGeneration,
-            revision: b.revision,
-            ...(b.upserts.size > 0 ? { upserts: Array.from(b.upserts.values()) } : {}),
-            ...(b.deletedIds.size > 0 ? { deletedIds: Array.from(b.deletedIds.values()) } : {}),
-            ...(b.resyncRequired ? { resyncRequired: true } : {}),
-          };
-          this.emitSuperChat(ev);
-        }
-      }, 80);
+      this.scFlushTimer = setTimeout(() => this.flushSuperChatEvents(), 80);
+    }
+  }
+
+  private flushSuperChatEvents(): void {
+    if (this.scFlushTimer) clearTimeout(this.scFlushTimer);
+    this.scFlushTimer = null;
+    const buckets = Array.from(this.pendingScByLease.values());
+    this.pendingScByLease.clear();
+    for (const b of buckets) {
+      if (!this.isCurrentLeaseBinding(b.lease.leaseId, b.leaseGeneration, b.deliveryRoomKey)) continue;
+      if (b.lease.kind === 'desktop' && this.rendererHidden) continue;
+      const ev: SuperChatEvent = {
+        slotIndex: b.lease.slotIndex,
+        deliveryRoomKey: b.deliveryRoomKey,
+        platform: b.platform,
+        roomKey: b.roomKey,
+        leaseGeneration: b.leaseGeneration,
+        revision: b.revision,
+        ...(b.upserts.size > 0 ? { upserts: Array.from(b.upserts.values()) } : {}),
+        ...(b.deletedIds.size > 0 ? { deletedIds: Array.from(b.deletedIds) } : {}),
+        ...(b.resyncRequired ? { resyncRequired: true } : {}),
+      };
+      if (b.lease.kind === 'desktop') {
+        this.emitSuperChat?.(ev);
+      } else if (b.lease.structuredSuperChat) {
+        this.castCallbacks.emitCastSuperChat?.(b.lease, b.leaseGeneration, b.deliveryRoomKey, ev);
+      }
     }
   }
 
@@ -1016,10 +1082,9 @@ export class DanmakuManager {
       const delId = rawDelId.trim();
       if (!delId) continue;
       batchDeletedSet.add(delId);
+      if (!store.deletedIds.has(delId)) appliedDeletes.push(delId);
       store.deletedIds.add(delId);
-      if (store.items.delete(delId)) {
-        appliedDeletes.push(delId);
-      }
+      store.items.delete(delId);
     }
 
     if (batchDeletedSet.size > 0) {
@@ -1098,24 +1163,22 @@ export class DanmakuManager {
     store.revision += 1;
     store.lastActiveAt = nowMs;
 
-    this.queueSuperChatEventForCanonical(
-      store.canonicalRoomKey,
-      store,
-      changedUpserts,
-      appliedDeletes,
-      false
-    );
+    this.queueSuperChatEvent(store, changedUpserts, appliedDeletes);
+    if (appliedDeletes.length > 0) this.flushSuperChatEvents();
 
-    if (options.projectToDanmaku && projectedLiveItems.length > 0) {
-      for (const { item: sc, uid } of projectedLiveItems) {
-        if (store.deletedIds.has(sc.id)) continue;
-        this.enqueueRoom(entry, sc.user, sc.text, '#fbbf24', uid, {
-          id: sc.id,
-          price: sc.price,
-          priceLabel: sc.priceLabel,
-          bgColor: sc.bgColor,
-          headerColor: sc.headerColor,
-        });
+    if (projectedLiveItems.length > 0) {
+      for (const room of this.rooms.values()) {
+        if (room.canonicalRoomKey !== store.canonicalRoomKey) continue;
+        for (const { item: sc, uid } of projectedLiveItems) {
+          if (store.deletedIds.has(sc.id)) continue;
+          this.enqueueRoom(room, sc.user, sc.text, '#fbbf24', uid, {
+            id: sc.id,
+            price: sc.price,
+            priceLabel: sc.priceLabel,
+            bgColor: sc.bgColor,
+            headerColor: sc.headerColor,
+          });
+        }
       }
     }
   }
@@ -1148,12 +1211,16 @@ export class DanmakuManager {
   }
 
   public getSlotSuperChatSnapshot(slotIndex: number): SuperChatSnapshot | null {
-    const leaseId = `desktop:slot-${slotIndex}`;
+    return this.getLeaseSuperChatSnapshot(`desktop:slot-${slotIndex}`);
+  }
+
+  public getLeaseSuperChatSnapshot(leaseId: string): SuperChatSnapshot | null {
     const roomKey = this.leaseToRoomKey.get(leaseId);
     if (!roomKey) return null;
     const room = this.rooms.get(roomKey);
-    if (!room) return null;
-    const canonicalKey = this.canonicalByRoomKey.get(roomKey) || room.canonicalRoomKey;
+    const lease = room?.leases.get(leaseId);
+    if (!room || !lease) return null;
+    const canonicalKey = room.canonicalRoomKey;
     const store = this.roomSuperChats.get(canonicalKey);
     const leaseGeneration = this.leaseGenerationById.get(leaseId) ?? 1;
     const items = store
@@ -1163,7 +1230,8 @@ export class DanmakuManager {
         )
       : [];
     return {
-      slotIndex,
+      slotIndex: lease.slotIndex,
+      deliveryRoomKey: room.roomKey,
       platform: room.platform,
       roomId: room.realRoomId || room.roomId,
       roomKey: canonicalKey,
@@ -1222,11 +1290,11 @@ export class DanmakuManager {
   public releaseLease(leaseId: string): void {
     const cleanId = leaseId.trim();
     const roomKey = this.leaseToRoomKey.get(cleanId);
+    const generation = this.leaseGenerationById.get(cleanId) ?? 1;
     this.leaseToRoomKey.delete(cleanId);
     this.pendingByLease.delete(cleanId);
     this.pendingScByLease.delete(cleanId);
-    // Clean up ephemeral cast lease generations; keep desktop slot generations monotonic across stop->start
-    if (!cleanId.startsWith('desktop:')) {
+    if (!cleanId.startsWith('desktop:') && !cleanId.startsWith('pad:')) {
       this.leaseGenerationById.delete(cleanId);
     }
     if (!roomKey) return;
@@ -1235,12 +1303,10 @@ export class DanmakuManager {
     if (!room) return;
     const lease = room.leases.get(cleanId);
     room.leases.delete(cleanId);
-    if (lease) {
-      this.notifyLeaseStatus(lease, 'disconnected', room.platform);
-    }
     if (room.leases.size === 0) {
       this.destroyRoomEntry(room);
     }
+    if (lease) this.notifyLeaseStatus(lease, roomKey, 'disconnected', room.platform, undefined, generation);
   }
 
   public releaseReceiverLeases(receiverId: string): void {
@@ -1250,6 +1316,10 @@ export class DanmakuManager {
           this.releaseLease(lease.leaseId);
         }
       }
+    }
+    const prefix = `pad:${receiverId}:slot-`;
+    for (const id of this.leaseGenerationById.keys()) {
+      if (id.startsWith(prefix) && /^\d+$/.test(id.slice(prefix.length))) this.leaseGenerationById.delete(id);
     }
   }
 
@@ -1267,8 +1337,9 @@ export class DanmakuManager {
     lease: DanmakuLeaseDescriptor,
     platform: PlatformId,
     roomId: string,
-    forceReconnect = false
-  ): Promise<{ ok: boolean; error?: string }> {
+    forceReconnect = false,
+    publishBinding?: (binding: DanmakuLeaseBinding) => void
+  ): Promise<{ ok: boolean; error?: string } & Partial<DanmakuLeaseBinding>> {
     const targetRoomKey = buildDanmakuRoomKey(platform, roomId);
     const prevRoomKey = this.leaseToRoomKey.get(lease.leaseId);
     const prevGen = this.leaseGenerationById.get(lease.leaseId) ?? 0;
@@ -1278,17 +1349,19 @@ export class DanmakuManager {
       this.releaseLease(lease.leaseId);
     }
     // Advance generation whenever binding a new/re-acquired lease (including after stopSlot -> startSlot)
-    if (prevGen === 0 || !prevRoomKey || switchedRoom) {
-      this.leaseGenerationById.set(lease.leaseId, prevGen + 1);
-    }
+    const leaseGeneration = prevGen === 0 || !prevRoomKey || switchedRoom ? prevGen + 1 : prevGen;
+    this.leaseGenerationById.set(lease.leaseId, leaseGeneration);
+    const binding = { leaseGeneration, deliveryRoomKey: targetRoomKey };
 
     if (!supportsDirectDanmaku(platform)) {
       this.releaseLease(lease.leaseId);
       this.notifyLeaseStatus(
         lease,
+        targetRoomKey,
         'disconnected',
         platform,
-        '小红书暂不支持直连弹幕，切网页模式可看/发评论'
+        '小红书暂不支持直连弹幕，切网页模式可看/发评论',
+        leaseGeneration
       );
       return { ok: true };
     }
@@ -1297,13 +1370,16 @@ export class DanmakuManager {
     if (existingRoom && !existingRoom.stopped && !forceReconnect) {
       existingRoom.leases.set(lease.leaseId, lease);
       this.leaseToRoomKey.set(lease.leaseId, targetRoomKey);
+      publishBinding?.(binding);
+      if (!this.isCurrentLeaseBinding(lease.leaseId, leaseGeneration, targetRoomKey)) return { ok: true, ...binding };
       this.notifyLeaseStatus(
         lease,
+        targetRoomKey,
         existingRoom.lastState,
         existingRoom.platform,
         existingRoom.lastMessage
       );
-      return { ok: true };
+      return { ok: true, ...binding };
     }
 
     const carriedLeases = new Map<string, DanmakuLeaseDescriptor>();
@@ -1339,17 +1415,20 @@ export class DanmakuManager {
     for (const id of carriedLeases.keys()) {
       this.leaseToRoomKey.set(id, targetRoomKey);
     }
+    publishBinding?.(binding);
+    if (!this.isRoomActive(entry)) return { ok: true, ...binding };
     this.notifyRoomStatus(entry, 'connecting', '正在连接弹幕...');
 
     try {
       await this.connectEntry(entry);
-      return { ok: true };
+      return { ok: true, ...binding };
     } catch (err) {
       const msg = err instanceof Error ? err.message : '弹幕连接失败';
+      if (!this.isRoomActive(entry)) return { ok: false, error: msg, ...binding };
       recordDiagnostic('warn', 'danmaku', `[${platform}#${roomId}] ${msg}`);
       this.notifyRoomStatus(entry, 'error', msg);
       this.scheduleReconnect(entry);
-      return { ok: false, error: msg };
+      return { ok: false, error: msg, ...binding };
     }
   }
 
@@ -1360,7 +1439,7 @@ export class DanmakuManager {
   public stopAll(): void {
     for (const entry of Array.from(this.rooms.values())) {
       for (const lease of entry.leases.values()) {
-        this.notifyLeaseStatus(lease, 'disconnected', entry.platform);
+        this.notifyLeaseStatus(lease, entry.roomKey, 'disconnected', entry.platform);
       }
       this.destroyRoomEntry(entry);
     }
@@ -1379,7 +1458,10 @@ export class DanmakuManager {
     this.pendingScByLease.clear();
     this.roomSuperChats.clear();
     this.canonicalByRoomKey.clear();
-    this.leaseGenerationById.clear();
+    this.canonicalUpgradesWhileHidden.clear();
+    for (const id of this.leaseGenerationById.keys()) {
+      if (!id.startsWith('pad:')) this.leaseGenerationById.delete(id);
+    }
     destroyDouyinSigner();
   }
 
@@ -1389,7 +1471,7 @@ export class DanmakuManager {
     roomId: string,
     forceReconnect = false
   ): Promise<{ ok: boolean; error?: string }> {
-    return this.acquireLease(
+    const { ok, error } = await this.acquireLease(
       {
         leaseId: `desktop:slot-${slotIndex}`,
         kind: 'desktop',
@@ -1399,6 +1481,7 @@ export class DanmakuManager {
       roomId,
       forceReconnect
     );
+    return error ? { ok, error } : { ok };
   }
 
   private scheduleReconnect(entry: ActiveRoomDanmaku): void {
@@ -2062,7 +2145,8 @@ export class DanmakuManager {
   public async sendDanmaku(
     platform: PlatformId,
     roomId: string,
-    rawText: string
+    rawText: string,
+    options?: DanmakuSendOptions
   ): Promise<SendDanmakuResult> {
     const text = String(rawText || '').replace(/\s+/g, ' ').trim();
     if (!text) {
@@ -2084,12 +2168,45 @@ export class DanmakuManager {
     if (!liveSession) {
       return { ok: false, error: '会话未就绪，请重试' };
     }
-    if (platform === 'douyu') {
-      return this.douyuSender.send(liveSession, roomId, text);
-    }
 
+    // 当前会话分区为每个平台保存一份登录态，桌面与所有 Pad 共用它。
+    let budget = this.sendBudgets.get(platform);
+    if (!budget) {
+      budget = { tail: Promise.resolve(), nextSendAt: 0 };
+      this.sendBudgets.set(platform, budget);
+    }
+    const previous = budget.tail;
+    let release!: () => void;
+    budget.tail = new Promise<void>(resolve => { release = resolve; });
     try {
-      const cookies = await liveSession.cookies.get({ domain: 'bilibili.com' });
+      await previous;
+      if (!isDanmakuSendValid(options)) return DANMAKU_SEND_CANCELLED;
+      const waitMs = Math.ceil(budget.nextSendAt - performance.now());
+      if (waitMs > 0) await delay(waitMs, undefined, { signal: options?.signal });
+      if (!isDanmakuSendValid(options)) return DANMAKU_SEND_CANCELLED;
+      try {
+        return platform === 'douyu'
+          ? await this.douyuSender.send(liveSession, roomId, text, options)
+          : await this.sendBilibiliDanmaku(liveSession, roomId, text, options);
+      } finally {
+        budget.nextSendAt = performance.now() + this.sendMinIntervalMs;
+      }
+    } catch (error) {
+      if (!isDanmakuSendValid(options)) return DANMAKU_SEND_CANCELLED;
+      throw error;
+    } finally {
+      release();
+    }
+  }
+
+  private async sendBilibiliDanmaku(
+    liveSession: Session, roomId: string, text: string, options?: DanmakuSendOptions
+  ): Promise<SendDanmakuResult> {
+    try {
+      const cookies = await withRequestDeadline(
+        4500, () => liveSession.cookies.get({ domain: 'bilibili.com' }), options?.signal
+      );
+      if (!isDanmakuSendValid(options)) return DANMAKU_SEND_CANCELLED;
       const dedup = new Map<string, string>();
       for (const c of cookies) {
         if (!c.name || !c.value) continue;
@@ -2111,20 +2228,16 @@ export class DanmakuManager {
       let realRid = this.biliRealRidCache.get(roomId) ?? 0;
       if (!realRid) {
         try {
-          const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 4500);
-          try {
+          const infoJson = await withRequestDeadline(4500, async signal => {
             const infoResp = await liveSession.fetch(
               `https://api.live.bilibili.com/room/v1/Room/get_info?room_id=${encodeURIComponent(roomId)}`,
-              { credentials: 'include', signal: controller.signal }
+              { credentials: 'include', signal }
             );
-            const infoJson = (await infoResp.json()) as { data?: { room_id?: number } };
-            if (infoJson?.data?.room_id) {
-              realRid = Number(infoJson.data.room_id);
-              this.biliRealRidCache.set(roomId, realRid);
-            }
-          } finally {
-            clearTimeout(timer);
+            return await infoResp.json() as { data?: { room_id?: number } };
+          }, options?.signal);
+          if (infoJson?.data?.room_id) {
+            realRid = Number(infoJson.data.room_id);
+            this.biliRealRidCache.set(roomId, realRid);
           }
         } catch {
           // Fall back to raw roomId if numeric
@@ -2137,7 +2250,8 @@ export class DanmakuManager {
         return { ok: false, error: '无效的 B站房间号' };
       }
 
-      const wbi = await getBiliWbiInfo().catch(() => null);
+      if (!isDanmakuSendValid(options)) return DANMAKU_SEND_CANCELLED;
+      const wbi = await getBiliWbiInfo(options?.signal).catch(() => null);
       const sendUrl =
         wbi && wbi.imgKey && wbi.subKey
           ? `https://api.live.bilibili.com/msg/send?${wbiSignQuery(
@@ -2170,26 +2284,36 @@ export class DanmakuManager {
         return fd;
       };
 
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 6500);
-      let respJson: { code?: number; message?: string; msg?: string } | null = null;
+      if (!isDanmakuSendValid(options)) return DANMAKU_SEND_CANCELLED;
+      type BiliSendReply = { code?: number; message?: string; msg?: string };
+      const unconfirmed = { ok: false, error: '弹幕发送结果未确认，请稍后查看' };
+      let respJson: BiliSendReply;
+      let fetchFailedBeforeResponse = false;
       try {
+        respJson = await withRequestDeadline(6500, async signal => {
+          // Electron 主进程通过 webRequest 添加 Chromium 限制的 Referer 和 Origin。
+          const body = buildFormData();
+          let response: Response;
+          try {
+            response = await liveSession.fetch(sendUrl, { method: 'POST', credentials: 'include', signal, body });
+          } catch (error) {
+            fetchFailedBeforeResponse = !signal.aborted;
+            throw error;
+          }
+          return await response.json() as BiliSendReply;
+        }, options?.signal);
+      } catch {
+        if (!isDanmakuSendValid(options)) return DANMAKU_SEND_CANCELLED;
+        if (!fetchFailedBeforeResponse) return unconfirmed;
+        if (this.sendMinIntervalMs > 0) {
+          await delay(this.sendMinIntervalMs, undefined, { signal: options?.signal });
+        }
+        if (!isDanmakuSendValid(options)) return DANMAKU_SEND_CANCELLED;
+        const cookieHeader = Array.from(dedup.entries())
+          .map(([k, v]) => `${k}=${v}`)
+          .join('; ');
         try {
-          // NOTE: Do NOT pass forbidden Fetch headers (Referer/Origin) directly into session.fetch,
-          // otherwise Chromium aborts with net::ERR_BLOCKED_BY_CLIENT. main.ts injects Referer/Origin
-          // for api.live.bilibili.com via liveSession.webRequest.onBeforeSendHeaders automatically.
-          const resp = await liveSession.fetch(sendUrl, {
-            method: 'POST',
-            credentials: 'include',
-            signal: controller.signal,
-            body: buildFormData(),
-          });
-          respJson = (await resp.json()) as { code?: number; message?: string; msg?: string };
-        } catch {
-          const cookieHeader = Array.from(dedup.entries())
-            .map(([k, v]) => `${k}=${v}`)
-            .join('; ');
-          const resp = await fetchWithTimeout(
+          respJson = await fetchJsonWithTimeout<BiliSendReply>(
             sendUrl,
             {
               method: 'POST',
@@ -2201,12 +2325,12 @@ export class DanmakuManager {
               },
               body: buildFormData(),
             },
-            6500
+            6500,
+            options?.signal
           );
-          respJson = (await resp.json()) as { code?: number; message?: string; msg?: string };
+        } catch {
+          return isDanmakuSendValid(options) ? unconfirmed : DANMAKU_SEND_CANCELLED;
         }
-      } finally {
-        clearTimeout(timer);
       }
 
       const code = respJson?.code;
@@ -2228,6 +2352,7 @@ export class DanmakuManager {
       recordDiagnostic('warn', 'danmaku', `[bilibili#${realRid}] 发送弹幕失败：${errText}`);
       return { ok: false, error: errText };
     } catch (err) {
+      if (!isDanmakuSendValid(options)) return DANMAKU_SEND_CANCELLED;
       const errMsg = err instanceof Error ? err.message : '网络异常，发送失败';
       recordDiagnostic('warn', 'danmaku', `[bilibili#${roomId}] 发送弹幕异常：${errMsg}`);
       return { ok: false, error: errMsg };

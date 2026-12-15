@@ -17,7 +17,8 @@ import type {
   PlatformId,
   SplitRatios,
 } from '../../shared/types';
-import { LivePane } from './LivePane';
+import { LivePane, type BookmarkFromPane, type PaneRoomBinding } from './LivePane';
+import type { RoomPlaybackDelayUpdate } from '../../shared/room-playback-delay';
 
 interface SplitGridProps {
   settings: AppSettings;
@@ -37,16 +38,9 @@ interface SplitGridProps {
   onToggleMaximize: (slotIndex: number) => void;
   onToggleFullscreen: (slotIndex: number) => void;
   onWebviewHtmlFullscreenChange: (slotIndex: number, entering: boolean) => void;
-  onDetectedCategory: (
-    channelId: string,
-    roomId: string,
-    category?: string,
-    title?: string,
-    anchorName?: string,
-    hostId?: string,
-    detectedStatus?: DirectStreamResult['status']
-  ) => void;
-  onBookmarkFromPane: (channel: Channel, slotIndex?: number) => void;
+  onDetectedCategory: (binding: PaneRoomBinding, result: DirectStreamResult) => void;
+  onBookmarkFromPane: BookmarkFromPane;
+  getPaneNavigationGeneration: (slotIndex: number) => number;
   onChangeSplitRatios: (ratios: SplitRatios) => void;
   onLoadUrlInPane: (
     slotIndex: number,
@@ -62,6 +56,7 @@ interface SplitGridProps {
   onToggleSolo: (slotIndex: number) => void;
   onToggleMode: (slotIndex: number, mode: PaneViewMode) => void;
   onUpdateTitle: (slotIndex: number, title: string) => void;
+  onChangeRoomPlaybackDelay: (update: RoomPlaybackDelayUpdate) => void;
   onUpdatePanePrefs: (
     slotIndex: number,
     patch: Partial<
@@ -131,6 +126,7 @@ export function SplitGrid({
   onWebviewHtmlFullscreenChange,
   onDetectedCategory,
   onBookmarkFromPane,
+  getPaneNavigationGeneration,
   onChangeSplitRatios,
   onLoadUrlInPane,
   onLoadChannelInPane,
@@ -140,6 +136,7 @@ export function SplitGrid({
   onToggleMode,
   onUpdateTitle,
   onUpdatePanePrefs,
+  onChangeRoomPlaybackDelay,
   onClearPane,
   onSwapPanes,
   onLoginPlatform,
@@ -410,11 +407,14 @@ export function SplitGrid({
               onChangeDanmakuBlockKeywords={onChangeDanmakuBlockKeywords}
               onChangeDanmakuShowSuperChat={onChangeDanmakuShowSuperChat}
               onUpdatePanePrefs={onUpdatePanePrefs}
+              roomPlaybackDelays={settings.roomPlaybackDelaySeconds}
+              onChangeRoomPlaybackDelay={onChangeRoomPlaybackDelay}
               onToggleMaximize={onToggleMaximize}
               onToggleFullscreen={onToggleFullscreen}
               onWebviewHtmlFullscreenChange={onWebviewHtmlFullscreenChange}
               onDetectedCategory={onDetectedCategory}
               onBookmarkFromPane={onBookmarkFromPane}
+              getPaneNavigationGeneration={getPaneNavigationGeneration}
               onSelectPane={onSelectPane}
               onLoadUrlInPane={onLoadUrlInPane}
               onLoadChannelInPane={onLoadChannelInPane}

@@ -47,7 +47,7 @@ interface LoginModalProps {
   onRefreshAuth: () => Promise<void>;
   onClearPlatformCookies: (platform: PlatformId) => Promise<void>;
   onReloadAllPanes: () => void;
-  onImportChannels: (imported: Channel[], importedGroups?: string[]) => { added: number; skipped: number };
+  onImportChannels: (imported: Channel[], importedGroups?: string[]) => Promise<{ added: number; skipped: number; persisted?: boolean }>;
 }
 
 type ModalTab = 'auth' | 'backup' | 'diagnostics';
@@ -202,10 +202,12 @@ export function LoginModal({
         setStatusMsg('未在文件中找到有效的直播间数据');
         return;
       }
-      const res = onImportChannels(validChannels, rawGroups);
-      setStatusMsg(`导入完成：新增 ${res.added} 个直播间，跳过已存在 ${res.skipped} 个`);
+      const res = await onImportChannels(validChannels, rawGroups);
+      setStatusMsg(res.persisted === false
+        ? `已导入 ${res.added} 个直播间，跳过 ${res.skipped} 个，正在重试写入磁盘`
+        : `导入完成：新增 ${res.added} 个直播间，跳过已存在 ${res.skipped} 个`);
     } catch {
-      setStatusMsg('JSON 文件解析失败，请确认文件格式正确');
+      setStatusMsg('导入失败，请确认文件格式正确后重试');
     }
   };
 

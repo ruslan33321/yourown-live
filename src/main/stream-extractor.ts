@@ -1,8 +1,10 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import crypto from 'node:crypto';
 import type { Session } from 'electron';
 import type {
   DirectStreamRequest,
   DirectStreamResult,
+  DirectStreamCodec,
   LiveRoomStatus,
   LiveStatusCheckItem,
   PlatformId,
@@ -16,6 +18,46 @@ import {
 import { recordDiagnostic } from './diagnostics';
 import { probeVerifiedPublicUrl } from './cast-stream-proxy';
 import { disposeDouyuSigner, signDouyuQuery } from './douyu-signer';
+import { normalizeLiveTarget, restrictedFetch, type RestrictedFetcher, type RestrictedReadOptions } from './restricted-http';
+
+export interface StreamTransportOptions {
+  transportPolicy?: 'default' | 'restricted';
+  restrictedFetcher?: RestrictedFetcher;
+  signal?: AbortSignal;
+}
+
+const extractorTransport = new AsyncLocalStorage<{
+  fetcher: RestrictedFetcher;
+  cacheScope: string;
+  signal?: AbortSignal;
+} | undefined>();
+const fetcherIds = new WeakMap<RestrictedFetcher, number>();
+let nextFetcherId = 0;
+
+function withTransport<T>(options: StreamTransportOptions, run: () => T): T {
+  if (options.transportPolicy !== 'restricted') return extractorTransport.run(undefined, run);
+  const fetcher = options.restrictedFetcher ?? restrictedFetch;
+  let id = fetcherIds.get(fetcher);
+  if (id === undefined) {
+    id = ++nextFetcherId;
+    fetcherIds.set(fetcher, id);
+  }
+  return extractorTransport.run({ fetcher, cacheScope: `restricted:${id}`, signal: options.signal }, run);
+}
+
+function transportKey(target: string | number = ''): string {
+  return `${extractorTransport.getStore()?.cacheScope ?? 'default'}:${target}`;
+}
+
+function fetchFromPlatform(url: string, init?: RequestInit, options?: RestrictedReadOptions): Promise<Response> {
+  const transport = extractorTransport.getStore();
+  if (!transport) return fetch(url, init);
+  const signal = transport.signal && init?.signal
+    ? AbortSignal.any([transport.signal, init.signal])
+    : transport.signal ?? init?.signal;
+  signal?.throwIfAborted();
+  return transport.fetcher(url, { ...init, signal }, options);
+}
 import {
   DOUYIN_WEB_BROWSER_VERSION,
   DOUYIN_WEB_UA,
@@ -91,7 +133,7 @@ const DOUYIN_QUALITY_ORDER = [
   'md',
 ];
 
-let cachedDouyinTtwid: { value: string; expiresAt: number } | null = null;
+const douyinTtwidCache = new Map<string, { value: string; expiresAt: number }>();
 const huyaRidCache = new Map<string, string>();
 const douyuRidCache = new Map<string, string>();
 
@@ -105,27 +147,46 @@ interface DouyuBetardRoom {
   cate_name?: string;
 }
 
+export async function withRequestDeadline<T>(
+  timeoutMs: number,
+  request: (signal: AbortSignal) => Promise<T>,
+  parentSignal?: AbortSignal
+): Promise<T> {
+  const controller = new AbortController();
+  const signal = parentSignal ? AbortSignal.any([parentSignal, controller.signal]) : controller.signal;
+  signal.throwIfAborted();
+  const timer = setTimeout(() => controller.abort(new Error('请求超时')), timeoutMs);
+  let abort!: () => void;
+  const cancelled = new Promise<never>((_resolve, reject) => {
+    abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+  });
+  try {
+    return await Promise.race([request(signal), cancelled]);
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', abort);
+    controller.abort();
+  }
+}
+
 async function fetchDouyuBetard(
   rid: string,
   extraHeaders: Record<string, string> = {},
-  liveSession?: Session
+  liveSession?: Session,
+  parentSignal?: AbortSignal
 ): Promise<DouyuBetardRoom | null> {
   try {
     const url = `https://www.douyu.com/betard/${encodeURIComponent(rid)}`;
-    const resp = liveSession
-      ? await sessionFetchWithTimeout(liveSession, url, 5500)
-      : await fetchWithTimeout(
-          url,
-          {
-            headers: {
-              'User-Agent': DESKTOP_UA,
-              Referer: `https://www.douyu.com/${rid}`,
-              ...extraHeaders,
-            },
-          },
-          5500
-        );
-    const text = await resp.text();
+    const text = await withRequestDeadline(5500, async signal => {
+      const resp = liveSession
+        ? await sessionFetchForPlatform(liveSession, url, { signal })
+        : await fetchFromPlatform(url, {
+            headers: { 'User-Agent': DESKTOP_UA, Referer: `https://www.douyu.com/${rid}`, ...extraHeaders },
+            signal,
+          });
+      return await resp.text();
+    }, parentSignal);
     if (!text.trim().startsWith('{')) return null;
     const json = JSON.parse(text) as { room?: DouyuBetardRoom; game?: { tag_name?: string } };
     if (!json?.room?.room_id) return null;
@@ -134,52 +195,56 @@ async function fetchDouyuBetard(
     }
     return json.room;
   } catch {
+    parentSignal?.throwIfAborted();
     return null;
   }
 }
 
-export async function resolveDouyuRealRid(rawRoomId: string): Promise<{
+export function resolveDouyuRealRid(rawRoomId: string, options: StreamTransportOptions = {}) {
+  return withTransport(options, () => resolveDouyuRealRidInternal(rawRoomId, options.signal));
+}
+
+async function resolveDouyuRealRidInternal(rawRoomId: string, signal?: AbortSignal): Promise<{
   rid: string;
   room?: DouyuBetardRoom | null;
 }> {
   const clean = rawRoomId.trim();
-  const cached = douyuRidCache.get(clean);
+  if (extractorTransport.getStore() && !normalizeLiveTarget('douyu', clean)) return { rid: clean };
+  const cacheKey = transportKey(clean.toLowerCase());
+  const cached = douyuRidCache.get(cacheKey);
   if (cached) {
-    const room = await fetchDouyuBetard(cached);
+    const room = await fetchDouyuBetard(cached, {}, undefined, signal);
     return { rid: cached, room };
   }
 
   // 1. Try betard directly (works for standard numeric room IDs like 9999, 288016)
-  const directRoom = await fetchDouyuBetard(clean);
+  const directRoom = await fetchDouyuBetard(clean, {}, undefined, signal);
   if (directRoom?.room_id) {
     const realRid = String(directRoom.room_id);
-    douyuRidCache.set(clean, realRid);
+    douyuRidCache.set(cacheKey, realRid);
     return { rid: realRid, room: directRoom };
   }
 
   // 2. Fallback to m.douyu.com/{id} — resolves vanity short IDs (e.g. 728 -> 12821, 2222 -> 4615502) & slugs
   try {
-    const mResp = await fetchWithTimeout(
-      `https://m.douyu.com/${encodeURIComponent(clean)}`,
-      {
-        headers: {
-          'User-Agent': MOBILE_UA,
-          Referer: 'https://m.douyu.com/',
-        },
-      },
-      6500
-    );
-    const html = await mResp.text();
+    const html = await withRequestDeadline(6500, async requestSignal => {
+      const resp = await fetchFromPlatform(`https://m.douyu.com/${encodeURIComponent(clean)}`, {
+        headers: { 'User-Agent': MOBILE_UA, Referer: 'https://m.douyu.com/' },
+        signal: requestSignal,
+      });
+      return await resp.text();
+    }, signal);
     const match =
       html.match(/"rid"\s*:\s*(\d+)/) ||
       html.match(/room_id["']?\s*[:=]\s*["']?(\d+)/);
     if (match?.[1]) {
       const realRid = match[1];
-      douyuRidCache.set(clean, realRid);
-      const room = await fetchDouyuBetard(realRid);
+      const room = await fetchDouyuBetard(realRid, {}, undefined, signal);
+      douyuRidCache.set(cacheKey, realRid);
       return { rid: realRid, room };
     }
   } catch {
+    signal?.throwIfAborted();
     // Ignore mobile page lookup errors
   }
 
@@ -198,7 +263,7 @@ async function fetchWithTimeout(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    return await fetchFromPlatform(url, { ...init, signal: controller.signal });
   } finally {
     clearTimeout(timer);
   }
@@ -208,7 +273,7 @@ async function fetchFreshAnonymousDouyinTtwid(): Promise<string> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 4500);
   try {
-    const resp = await fetch('https://live.douyin.com/', {
+    const resp = await fetchFromPlatform('https://live.douyin.com/', {
       method: 'HEAD',
       headers: { 'User-Agent': DOUYIN_WEB_UA },
       signal: controller.signal,
@@ -219,7 +284,7 @@ async function fetchFreshAnonymousDouyinTtwid(): Promise<string> {
         .map((c) => c.split(';')[0])
         .find((pair) => pair.startsWith('ttwid=')) || '';
     if (!ttwid) {
-      const getResp = await fetch('https://live.douyin.com/', {
+      const getResp = await fetchFromPlatform('https://live.douyin.com/', {
         headers: { 'User-Agent': DOUYIN_WEB_UA },
         signal: controller.signal,
       });
@@ -231,7 +296,7 @@ async function fetchFreshAnonymousDouyinTtwid(): Promise<string> {
       void getResp.body?.cancel().catch(() => {});
     }
     if (ttwid) {
-      cachedDouyinTtwid = { value: ttwid, expiresAt: Date.now() + 30 * 60 * 1000 };
+      douyinTtwidCache.set(transportKey(), { value: ttwid, expiresAt: Date.now() + 30 * 60 * 1000 });
     }
     return ttwid;
   } catch {
@@ -246,6 +311,7 @@ async function getDouyinCookieHeader(forceRefresh = false): Promise<string> {
   // otherwise Douyin's ticket-guard WAF rejects requests without signed client-data headers and returns empty body!
   // An anonymous ttwid + __ac_nonce unlocks full 1080p60 origin FLV/HLS streams cleanly.
   const now = Date.now();
+  const cachedDouyinTtwid = douyinTtwidCache.get(transportKey());
   let ttwid =
     !forceRefresh && cachedDouyinTtwid && now < cachedDouyinTtwid.expiresAt
       ? cachedDouyinTtwid.value
@@ -319,7 +385,8 @@ function buildHuyaAntiCode(
 
 async function resolveHuyaNumericRid(roomId: string): Promise<string> {
   if (/^\d+$/.test(roomId)) return roomId;
-  const cached = huyaRidCache.get(roomId);
+  const cacheKey = transportKey(roomId.trim().toLowerCase());
+  const cached = huyaRidCache.get(cacheKey);
   if (cached) return cached;
 
   const resp = await fetchWithTimeout(`https://m.huya.com/${encodeURIComponent(roomId)}`, {
@@ -331,7 +398,7 @@ async function resolveHuyaNumericRid(roomId: string): Promise<string> {
     html.match(/"lp"\s*:\s*(\d+)/) ||
     html.match(/lProfileRoom["']?\s*[:=]\s*["']?(\d+)/);
   if (match?.[1]) {
-    huyaRidCache.set(roomId, match[1]);
+    huyaRidCache.set(cacheKey, match[1]);
     return match[1];
   }
   return roomId;
@@ -487,13 +554,13 @@ async function extractHuya(
   // Mobile rateArray can omit the origin label (e.g. 蓝光30M, bitrate 0) and PC-only / 2K tiers.
   // Use the same Chromium session as platform login to read the desktop player's stream config.
   const desktopStream = await fetchHuyaDesktopStream(req.roomId, liveSession, hevcSupported);
-  const cdnList =
-    desktopStream?.cdnList ||
-    (data.stream?.baseSteamInfoList || []).filter(
-      (c) =>
-        Boolean(c.sFlvUrl && c.sFlvUrlSuffix && c.sFlvAntiCode) ||
-        Boolean(c.sHlsUrl && c.sHlsUrlSuffix && c.sHlsAntiCode)
-    );
+  const supportsFlv = req.supportedContainers?.flv !== false;
+  const supportsHls = req.supportedContainers?.hls !== false;
+  const hasFlv = (cdn: HuyaStreamInfo) => Boolean(supportsFlv && cdn.sFlvUrl && cdn.sFlvUrlSuffix && cdn.sFlvAntiCode);
+  const hasHls = (cdn: HuyaStreamInfo) => Boolean(supportsHls && cdn.sHlsUrl && cdn.sHlsUrlSuffix && cdn.sHlsAntiCode);
+  const desktopCdns = desktopStream?.cdnList.filter(cdn => hasFlv(cdn) || hasHls(cdn));
+  const cdnList = desktopCdns?.length ? desktopCdns
+    : (data.stream?.baseSteamInfoList || []).filter(cdn => hasFlv(cdn) || hasHls(cdn));
   if (cdnList.length === 0) {
     return {
       ok: false,
@@ -577,7 +644,7 @@ async function extractHuya(
       : selectedCdn.sStreamName;
 
   let h264FlvUrl: string | undefined;
-  if (selectedCdn.sFlvUrl && selectedCdn.sFlvUrlSuffix && selectedCdn.sFlvAntiCode) {
+  if (supportsFlv && selectedCdn.sFlvUrl && selectedCdn.sFlvUrlSuffix && selectedCdn.sFlvAntiCode) {
     const flvAnti = buildHuyaAntiCode(
       effectiveAvcStreamName,
       selectedCdn.sFlvAntiCode,
@@ -589,7 +656,7 @@ async function extractHuya(
 
   const hevcBitrate = selectedTier?.hevcBitrate;
   const useHevc = Boolean(
-    hevcSupported &&
+    supportsFlv && hevcSupported &&
       desktopStream &&
       selectedCdn.sFlvUrl &&
       selectedCdn.sFlvUrlSuffix &&
@@ -603,7 +670,7 @@ async function extractHuya(
     : h264FlvUrl;
 
   let hlsUrl: string | undefined;
-  if (selectedCdn.sHlsUrl && selectedCdn.sHlsUrlSuffix && selectedCdn.sHlsAntiCode) {
+  if (supportsHls && selectedCdn.sHlsUrl && selectedCdn.sHlsUrlSuffix && selectedCdn.sHlsAntiCode) {
     const hlsAnti = buildHuyaAntiCode(
       effectiveAvcStreamName,
       selectedCdn.sHlsAntiCode,
@@ -656,11 +723,13 @@ async function extractHuya(
     anchorName,
     category,
     flvUrl,
+    flvCodec: flvUrl ? (useHevc ? 'hevc' : 'avc') : undefined,
     ...(useHevc && h264FlvUrl ? { flvFallbackUrl: h264FlvUrl } : {}),
     ...(useHevc && h264FlvUrl && avcFallbackQualityId !== selectedQualityId
       ? { flvFallbackQualityId: avcFallbackQualityId }
       : {}),
     hlsUrl,
+    hlsCodec: hlsUrl ? 'avc' : undefined,
     referer,
     qualities,
     lines,
@@ -691,7 +760,8 @@ async function raceFastestBilibiliUrl(
   headers: Record<string, string>,
   probeSafety?: { enforcePublic?: boolean; allowLoopbackForTest?: boolean }
 ): Promise<{ index: number; finalUrl: string; ms: number } | null> {
-  if (urls.length <= 1) return null;
+  // CDN 地址由平台动态下发，交由媒体代理校验，受限提取阶段不主动测速。
+  if (urls.length <= 1 || extractorTransport.getStore()) return null;
 
   // Reuse recently-verified fast CDN host (5 min TTL) to avoid redundant 4-way GET首包 bandwidth
   const now = Date.now();
@@ -775,15 +845,15 @@ async function raceFastestBilibiliUrl(
   }
 }
 
-const bilibiliAnchorCache = new Map<number, string>();
+const bilibiliAnchorCache = new Map<string, string>();
 const bilibiliRealRidCache = new Map<string, { realRid: string; uid?: number }>();
 const BILI_WBI_MIXIN = [
   46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49, 33, 9, 42, 19, 29,
   28, 14, 39, 12, 38, 41, 13, 37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4, 22, 25,
   54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52,
 ];
-let cachedBiliWbiKeys: { imgKey: string; subKey: string; expiresAt: number } | null = null;
-let lastBiliWarmAt = 0;
+const biliWbiCache = new Map<string, { imgKey: string; subKey: string; expiresAt: number }>();
+const biliWarmAt = new Map<string, number>();
 
 async function sessionFetchWithTimeout(
   liveSession: Session,
@@ -794,14 +864,20 @@ async function sessionFetchWithTimeout(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await liveSession.fetch(url, {
-      ...init,
-      credentials: 'include',
-      signal: controller.signal,
-    });
+    return await sessionFetchForPlatform(liveSession, url, { ...init, signal: controller.signal });
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function sessionFetchForPlatform(liveSession: Session, url: string, init: RequestInit): Promise<Response> {
+  if (!extractorTransport.getStore()) return liveSession.fetch(url, { ...init, credentials: 'include' });
+  const headers = new Headers(init.headers);
+  headers.delete('cookie');
+  const cookies = await liveSession.cookies.get({ url });
+  const cookie = cookies.map(({ name, value }) => `${name}=${value}`).join('; ');
+  if (cookie) headers.set('cookie', cookie);
+  return fetchFromPlatform(url, { ...init, headers });
 }
 
 function resolveBilibiliCategory(info?: {
@@ -827,6 +903,7 @@ async function getBilibiliWbiKeys(
   liveSession: Session
 ): Promise<{ imgKey: string; subKey: string } | null> {
   const now = Date.now();
+  const cachedBiliWbiKeys = biliWbiCache.get(transportKey());
   if (cachedBiliWbiKeys && now < cachedBiliWbiKeys.expiresAt) {
     return { imgKey: cachedBiliWbiKeys.imgKey, subKey: cachedBiliWbiKeys.subKey };
   }
@@ -842,7 +919,7 @@ async function getBilibiliWbiKeys(
     const imgKey = (json?.data?.wbi_img?.img_url || '').split('/').pop()?.split('.')[0] || '';
     const subKey = (json?.data?.wbi_img?.sub_url || '').split('/').pop()?.split('.')[0] || '';
     if (imgKey && subKey) {
-      cachedBiliWbiKeys = { imgKey, subKey, expiresAt: now + 30 * 60 * 1000 };
+      biliWbiCache.set(transportKey(), { imgKey, subKey, expiresAt: now + 30 * 60 * 1000 });
       return { imgKey, subKey };
     }
   } catch {
@@ -893,8 +970,8 @@ async function ensureBilibiliLiveCookies(liveSession: Session): Promise<boolean>
 
     // After QR login on passport.bilibili.com, LIVE_BUVID / buvid3 may not exist yet;
     // warming live.bilibili.com once lets Bilibili mint full live session cookies natively.
-    if (hasSessdata && (!hasBuvid3 || !hasLiveBuvid) && Date.now() - lastBiliWarmAt > 30_000) {
-      lastBiliWarmAt = Date.now();
+    if (hasSessdata && (!hasBuvid3 || !hasLiveBuvid) && Date.now() - (biliWarmAt.get(transportKey()) ?? 0) > 30_000) {
+      biliWarmAt.set(transportKey(), Date.now());
       await Promise.allSettled([
         sessionFetchWithTimeout(liveSession, 'https://api.bilibili.com/x/frontend/finger/spi', 1400)
           .then((r) => r.json())
@@ -931,7 +1008,7 @@ async function ensureBilibiliLiveCookies(liveSession: Session): Promise<boolean>
 
 async function getBilibiliAnchorName(uid: number | undefined): Promise<string | undefined> {
   if (!uid || !Number.isFinite(uid) || uid <= 0) return undefined;
-  const cached = bilibiliAnchorCache.get(uid);
+  const cached = bilibiliAnchorCache.get(transportKey(uid));
   if (cached) return cached;
   try {
     const resp = await fetchWithTimeout(
@@ -947,7 +1024,7 @@ async function getBilibiliAnchorName(uid: number | undefined): Promise<string | 
     const json = (await resp.json()) as { data?: { info?: { uname?: string } } };
     const uname = json?.data?.info?.uname?.trim();
     if (uname) {
-      bilibiliAnchorCache.set(uid, uname);
+      bilibiliAnchorCache.set(transportKey(uid), uname);
       return uname;
     }
   } catch {
@@ -973,11 +1050,11 @@ async function extractBilibili(
       `https://api.live.bilibili.com/room/v1/Room/get_info?room_id=${encodeURIComponent(req.roomId)}`,
       2000
     )
-      .then((r) => r.json())
+      .then((r) => r.ok ? r.json() : null)
       .catch(() => null),
   ]);
 
-  const infoData = (infoResp as {
+  const infoEnvelope = infoResp as {
     code?: number;
     data?: {
       title?: string;
@@ -988,13 +1065,14 @@ async function extractBilibili(
       parent_area_name?: string;
       tags?: string;
     };
-  } | null)?.data;
+  } | null;
+  const infoData = infoEnvelope?.code === undefined || infoEnvelope.code === 0 ? infoEnvelope?.data : undefined;
   const category = resolveBilibiliCategory(infoData);
 
-  const cachedRid = bilibiliRealRidCache.get(req.roomId);
+  const cachedRid = bilibiliRealRidCache.get(transportKey(req.roomId));
   const realRid = String(infoData?.room_id || cachedRid?.realRid || req.roomId);
   if (infoData?.room_id) {
-    bilibiliRealRidCache.set(req.roomId, { realRid, uid: infoData.uid });
+    bilibiliRealRidCache.set(transportKey(req.roomId), { realRid, uid: infoData.uid });
   }
 
   type BiliPlayInfoData = {
@@ -1145,8 +1223,10 @@ async function extractBilibili(
 
     // Strictly exclude DRM and unsupported codecs across both protocols (never resurrect unplayable codecs).
     // In automatic mode, also exclude 10-bit PQ HDR / Dolby streams so 8-bit SDR displays never gray-wash or fail decode.
-    const codecCompatibleFlv = flvEntries.filter((e) => !e.drm && canPlayCodec(e.codecName));
-    const codecCompatibleHls = hlsEntries.filter((e) => !e.drm && canPlayCodec(e.codecName));
+    const codecCompatibleFlv = req.supportedContainers?.flv === false
+      ? [] : flvEntries.filter((e) => !e.drm && canPlayCodec(e.codecName));
+    const codecCompatibleHls = req.supportedContainers?.hls === false
+      ? [] : hlsEntries.filter((e) => !e.drm && canPlayCodec(e.codecName));
     const sdrFlv = codecCompatibleFlv.filter((e) => !e.isHdr);
     const sdrHls = codecCompatibleHls.filter((e) => !e.isHdr);
     const allowHdrExplicit =
@@ -1199,43 +1279,26 @@ async function extractBilibili(
 
   const title = infoData?.title;
   const uid = playData?.uid ?? infoData?.uid ?? cachedRid?.uid;
-  const liveStatus = playData?.live_status ?? infoData?.live_status;
+  const playFailed = !playData || (firstPlayEnvelope?.code !== undefined && firstPlayEnvelope.code !== 0);
+  const liveStatus = (playFailed ? undefined : playData?.live_status) ?? infoData?.live_status;
 
-  // Distinguish transient API error/rate-limit on a confirmed-live room (`infoData.live_status === 1`) from genuine offline!
-  if (!playData || (firstPlayEnvelope?.code !== undefined && firstPlayEnvelope.code !== 0)) {
+  // 只有可信的非直播状态才能结束正在播放的流，接口异常或状态缺失均可重试。
+  if (playFailed || liveStatus !== 1) {
     const anchorName = await getBilibiliAnchorName(uid);
-    const confirmedLive = infoData?.live_status === 1;
+    const offline = liveStatus === 0 || liveStatus === 2;
     return {
       ok: false,
       platform: 'bilibili',
       roomId: req.roomId,
-      status: confirmedLive ? 'error' : 'offline',
+      canonicalRoomId: String(playData?.room_id || realRid),
+      status: offline ? 'offline' : 'error',
       title,
       anchorName,
       category,
       referer,
       qualities: [],
       lines: [],
-      error: confirmedLive
-        ? firstPlayEnvelope?.message || 'B站播放接口响应异常，正在重试'
-        : '主播暂未开播',
-    };
-  }
-
-  if (liveStatus !== 1) {
-    const anchorName = await getBilibiliAnchorName(uid);
-    return {
-      ok: false,
-      platform: 'bilibili',
-      roomId: req.roomId,
-      status: 'offline',
-      title,
-      anchorName,
-      category,
-      referer,
-      qualities: [],
-      lines: [],
-      error: '主播暂未开播',
+      error: offline ? '主播暂未开播' : firstPlayEnvelope?.message || 'B站播放接口响应异常，正在重试',
     };
   }
 
@@ -1285,6 +1348,7 @@ async function extractBilibili(
       ok: false,
       platform: 'bilibili',
       roomId: req.roomId,
+      canonicalRoomId: String(playData?.room_id || realRid),
       status: 'error',
       title,
       anchorName,
@@ -1306,7 +1370,7 @@ async function extractBilibili(
 
   // If user/failover explicitly selected another line, invalidate cached CDN preference
   if (req.lineId) {
-    cachedFastBiliHost = null;
+    if (!extractorTransport.getStore()) cachedFastBiliHost = null;
   }
   // Run anchor-name lookup in parallel with CDN racing so metadata adds 0ms to startup!
   const shouldRace = !req.lineId && activeCodec.urls.length > 1;
@@ -1394,14 +1458,17 @@ async function extractBilibili(
     ok: true,
     platform: 'bilibili',
     roomId: req.roomId,
+    canonicalRoomId: String(playData?.room_id || realRid),
     status: 'live',
     title,
     anchorName,
     category,
     flvUrl,
+    flvCodec: flvUrl ? directStreamCodec(flvCodec?.codecName) : undefined,
     ...(flvFallbackUrl ? { flvFallbackUrl } : {}),
     ...(flvFallbackQualityId ? { flvFallbackQualityId } : {}),
     hlsUrl,
+    hlsCodec: hlsUrl ? directStreamCodec(secondaryHlsEntry?.codecName) : undefined,
     referer,
     qualities,
     lines,
@@ -1424,7 +1491,8 @@ export function cleanupStreamExtractor(): void {
   xhsInFlightRequests.clear();
   xhsShortMetaCache.clear();
   xhsEndedRoomCache.clear();
-  xhsRateLimitUntil = 0;
+  xhsActiveRooms.clear();
+  xhsRateLimits.clear();
   disposeDouyuSigner();
 }
 
@@ -1432,7 +1500,17 @@ async function extractDouyu(
   req: DirectStreamRequest,
   liveSession: Session
 ): Promise<DirectStreamResult> {
-  const douyuCookies = await liveSession.cookies.get({ domain: 'douyu.com' }).catch(() => []);
+  if (req.supportedContainers?.flv === false) {
+    return { ok: false, platform: 'douyu', roomId: req.roomId, status: 'error', qualities: [], lines: [],
+      referer: 'https://www.douyu.com/', error: '当前浏览器不支持斗鱼直连使用的 FLV 容器' };
+  }
+  const restricted = Boolean(extractorTransport.getStore());
+  const resolved = await resolveDouyuRealRidInternal(req.roomId);
+  const rid = resolved.rid;
+  const playUrl = `https://www.douyu.com/lapi/live/getH5Play/${encodeURIComponent(rid)}`;
+  const douyuCookies = await liveSession.cookies.get(
+    restricted ? { url: playUrl } : { domain: 'douyu.com' }
+  ).catch(() => []);
   const dedupDouyu = new Map<string, string>();
   for (const c of douyuCookies) {
     if (!c.name || !c.value) continue;
@@ -1448,13 +1526,11 @@ async function extractDouyu(
     .map(([k, v]) => `${k}=${v}`)
     .join('; ');
 
-  const resolved = await resolveDouyuRealRid(req.roomId);
-  const rid = resolved.rid;
   const referer = `https://www.douyu.com/${rid}`;
   const commonHeaders: Record<string, string> = {
     'User-Agent': DESKTOP_UA,
     Referer: referer,
-    ...(cookie ? { Cookie: cookie } : {}),
+    ...(!restricted && cookie ? { Cookie: cookie } : {}),
   };
 
   const douyuFetchJson = async <T>(
@@ -1462,10 +1538,14 @@ async function extractDouyu(
     init: RequestInit = {},
     timeoutMs = 6500
   ): Promise<T> => {
+    const sessionJson = async () => {
+      const response = await sessionFetchWithTimeout(liveSession, url, timeoutMs, init);
+      return (await response.json()) as T;
+    };
     try {
-      const resp = await sessionFetchWithTimeout(liveSession, url, timeoutMs, init);
-      return (await resp.json()) as T;
+      return await sessionJson();
     } catch {
+      if (restricted) return sessionJson();
       const resp = await fetchWithTimeout(
         url,
         {
@@ -1507,14 +1587,14 @@ async function extractDouyu(
     forceRefresh = false
   ): Promise<{ code: string | null; fromCache: boolean }> => {
     const now = Date.now();
-    const cached = !forceRefresh ? douyuSignerCache.get(rid) : undefined;
+    const cached = !forceRefresh ? douyuSignerCache.get(transportKey(rid)) : undefined;
     if (cached && now < cached.expiresAt) {
       // Promote MRU
-      douyuSignerCache.delete(rid);
-      douyuSignerCache.set(rid, cached);
+      douyuSignerCache.delete(transportKey(rid));
+      douyuSignerCache.set(transportKey(rid), cached);
       return { code: cached.code, fromCache: true };
     }
-    douyuSignerCache.delete(rid);
+    douyuSignerCache.delete(transportKey(rid));
     const encRes = await douyuFetchJson<{ data?: Record<string, string> }>(
       `https://www.douyu.com/swf_api/homeH5Enc?rids=${encodeURIComponent(rid)}`
     );
@@ -1527,7 +1607,7 @@ async function extractDouyu(
       if (!oldestKey) break;
       douyuSignerCache.delete(oldestKey);
     }
-    douyuSignerCache.set(rid, { code: freshCode, expiresAt: now + DOUYU_ENC_CACHE_TTL_MS });
+    douyuSignerCache.set(transportKey(rid), { code: freshCode, expiresAt: now + DOUYU_ENC_CACHE_TTL_MS });
     return { code: freshCode, fromCache: false };
   };
 
@@ -1574,7 +1654,7 @@ async function extractDouyu(
 
   const requestDouyuPlay = (rateVal: string) => {
     const body = `${signQuery}&cdn=${encodeURIComponent(targetCdn)}&rate=${encodeURIComponent(rateVal)}&ver=Douyu_223061205&iar=0&ive=0&hevc=0&fa=0`;
-    return douyuFetchJson<DouyuPlayRes>(`https://www.douyu.com/lapi/live/getH5Play/${rid}`, {
+    return douyuFetchJson<DouyuPlayRes>(playUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
@@ -1585,7 +1665,7 @@ async function extractDouyu(
 
   let playRes = signQuery ? await requestDouyuPlay(targetRate) : null;
   if (usedCachedEnc && (!playRes || (playRes.error !== 0 && playRes.error !== -5))) {
-    douyuSignerCache.delete(rid);
+    douyuSignerCache.delete(transportKey(rid));
     const refreshed = await getDouyuSigner(true);
     if (refreshed.code) {
       signerCode = refreshed.code;
@@ -1693,6 +1773,7 @@ async function extractDouyu(
     anchorName,
     category,
     flvUrl,
+    flvCodec: 'avc',
     referer,
     qualities,
     lines,
@@ -1823,10 +1904,9 @@ async function extractDouyin(req: DirectStreamRequest): Promise<DirectStreamResu
   const levelMap = new Map<string, number>();
   const labelMap = new Map<string, string>();
   const nonAvcOnlySet = new Set<string>();
-  const flvMainNonAvcSet = new Set<string>();
-  const flvBackupNonAvcSet = new Set<string>();
-  const hlsMainNonAvcSet = new Set<string>();
-  const hlsBackupNonAvcSet = new Set<string>();
+  const supportsFlv = req.supportedContainers?.flv !== false;
+  const supportsHls = req.supportedContainers?.hls !== false;
+  const codecByUrl = new Map<string, DirectStreamCodec>();
   const confirmedAvcFlvMap = new Map<string, string>();
 
   const toHttps = (u?: string) => (u ? u.replace(/^http:\/\//i, 'https://') : undefined);
@@ -1841,6 +1921,12 @@ async function extractDouyin(req: DirectStreamRequest): Promise<DirectStreamResu
   const isHevcCodec = (vcodec?: string) => Boolean(vcodec && /265|hevc|bytevc1/i.test(vcodec));
   const isAv1Codec = (vcodec?: string) => Boolean(vcodec && /av1/i.test(vcodec));
   const isConfirmedAvcCodec = (vcodec?: string) => Boolean(vcodec && /264|avc/i.test(vcodec));
+  const rememberCodec = (url: string | undefined, value?: string) => {
+    if (!url) return;
+    if (isAv1Codec(value)) codecByUrl.set(url, 'av1');
+    else if (isHevcCodec(value)) codecByUrl.set(url, 'hevc');
+    else if (isConfirmedAvcCodec(value)) codecByUrl.set(url, 'avc');
+  };
   const canPlayNodeCodec = (vcodec?: string) => {
     if (isAv1Codec(vcodec)) return supportsAv1;
     if (isHevcCodec(vcodec)) return supportsHevc;
@@ -1894,12 +1980,14 @@ async function extractDouyin(req: DirectStreamRequest): Promise<DirectStreamResu
         const mainPlayable = hasMain && canPlayNodeCodec(mainSp.VCodec);
         const bakPlayable = hasBak && canPlayNodeCodec(bakSp.VCodec);
 
-        let primaryFlv = toHttps(val?.main?.flv);
-        let secondaryFlv = toHttps(val?.backup?.flv);
-        let primaryHls = toHttps(val?.main?.hls);
-        let secondaryHls = toHttps(val?.backup?.hls);
-        let primaryIsNonAvc = mainNonAvc;
-        let secondaryIsNonAvc = bakNonAvc;
+        let primaryFlv = supportsFlv ? toHttps(val?.main?.flv) : undefined;
+        let secondaryFlv = supportsFlv ? toHttps(val?.backup?.flv) : undefined;
+        let primaryHls = supportsHls ? toHttps(val?.main?.hls) : undefined;
+        let secondaryHls = supportsHls ? toHttps(val?.backup?.hls) : undefined;
+        rememberCodec(primaryFlv, mainSp.VCodec);
+        rememberCodec(primaryHls, mainSp.VCodec);
+        rememberCodec(secondaryFlv, bakSp.VCodec);
+        rememberCodec(secondaryHls, bakSp.VCodec);
 
         // Record any explicitly declared H.264 FLV on this tier for decode-failure fallback
         if (primaryFlv && isConfirmedAvcCodec(mainSp.VCodec)) {
@@ -1919,12 +2007,9 @@ async function extractDouyin(req: DirectStreamRequest): Promise<DirectStreamResu
           secondaryFlv = undefined;
           primaryHls = secondaryHls;
           secondaryHls = undefined;
-          primaryIsNonAvc = secondaryIsNonAvc;
-          secondaryIsNonAvc = false;
         } else if (mainPlayable && !bakPlayable) {
           secondaryFlv = undefined;
           secondaryHls = undefined;
-          secondaryIsNonAvc = false;
         } else if (!mainPlayable && !bakPlayable) {
           // Neither main nor backup is supported by MSE; never leak unplayable codecs into FLV or HLS maps
           primaryFlv = undefined;
@@ -1935,9 +2020,7 @@ async function extractDouyin(req: DirectStreamRequest): Promise<DirectStreamResu
 
         if (!primaryFlv && secondaryFlv) {
           primaryFlv = secondaryFlv;
-          primaryIsNonAvc = secondaryIsNonAvc;
           secondaryFlv = undefined;
-          secondaryIsNonAvc = false;
         }
         if (!primaryHls && secondaryHls) {
           primaryHls = secondaryHls;
@@ -1946,19 +2029,15 @@ async function extractDouyin(req: DirectStreamRequest): Promise<DirectStreamResu
 
         if (primaryFlv) {
           flvMainMap.set(key, primaryFlv);
-          if (primaryIsNonAvc) flvMainNonAvcSet.add(key);
         }
         if (secondaryFlv && secondaryFlv !== primaryFlv) {
           flvBackupMap.set(key, secondaryFlv);
-          if (secondaryIsNonAvc) flvBackupNonAvcSet.add(key);
         }
         if (primaryHls) {
           hlsMainMap.set(key, primaryHls);
-          if (primaryIsNonAvc) hlsMainNonAvcSet.add(key);
         }
         if (secondaryHls && secondaryHls !== primaryHls) {
           hlsBackupMap.set(key, secondaryHls);
-          if (secondaryIsNonAvc) hlsBackupNonAvcSet.add(key);
         }
 
         if (
@@ -1976,10 +2055,10 @@ async function extractDouyin(req: DirectStreamRequest): Promise<DirectStreamResu
 
   if (!sawSdkStreamEntries && flvMainMap.size === 0 && hlsMainMap.size === 0) {
     for (const [k, v] of Object.entries(room.stream_url?.flv_pull_url || {})) {
-      if (v && !disabledKeys.has(k)) flvMainMap.set(k, toHttps(v) || v);
+      if (supportsFlv && v && !disabledKeys.has(k)) flvMainMap.set(k, toHttps(v) || v);
     }
     for (const [k, v] of Object.entries(room.stream_url?.hls_pull_url_map || {})) {
-      if (v && !disabledKeys.has(k)) hlsMainMap.set(k, toHttps(v) || v);
+      if (supportsHls && v && !disabledKeys.has(k)) hlsMainMap.set(k, toHttps(v) || v);
     }
   }
 
@@ -2064,13 +2143,10 @@ async function extractDouyin(req: DirectStreamRequest): Promise<DirectStreamResu
   }
 
   // Provide a confirmed H.264 FLV fallback whenever the chosen primary stream (FLV or HLS) uses HEVC/AV1
-  const activeStreamNonAvc = preferHls
-    ? preferBackupHls
-      ? hlsBackupNonAvcSet.has(selectedKey)
-      : hlsMainNonAvcSet.has(selectedKey)
-    : preferBackupFlv || !rawFlvMain
-      ? flvBackupNonAvcSet.has(selectedKey)
-      : flvMainNonAvcSet.has(selectedKey);
+  const flvCodec = selectedFlv ? codecByUrl.get(selectedFlv) : undefined;
+  const hlsCodec = selectedHls ? codecByUrl.get(selectedHls) : undefined;
+  const primaryCodec = selectedFlv ? flvCodec : hlsCodec;
+  const activeStreamNonAvc = primaryCodec === 'hevc' || primaryCodec === 'av1';
 
   let flvFallbackUrl: string | undefined;
   let flvFallbackQualityId: string | undefined;
@@ -2127,9 +2203,11 @@ async function extractDouyin(req: DirectStreamRequest): Promise<DirectStreamResu
     anchorName,
     category,
     flvUrl: selectedFlv,
+    flvCodec,
     ...(flvFallbackUrl ? { flvFallbackUrl } : {}),
     ...(flvFallbackQualityId ? { flvFallbackQualityId } : {}),
     hlsUrl: selectedHls,
+    hlsCodec,
     referer: 'https://live.douyin.com/',
     qualities,
     lines,
@@ -2170,6 +2248,7 @@ interface XiaohongshuPullStreamItem {
 interface XiaohongshuSsrResult {
   kind: 'live' | 'replay' | 'offline' | 'rate_limited' | 'error';
   roomId: string;
+  confirmedEnded?: true;
   hostId?: string;
   anchorName?: string;
   avatarUrl?: string;
@@ -2184,20 +2263,15 @@ const xhsInFlightRequests = new Map<string, Promise<XiaohongshuSsrResult>>();
 const xhsShortMetaCache = new Map<string, { data: XiaohongshuSsrResult; expiresAt: number }>();
 const xhsEndedRoomCache = new Map<
   string,
-  { hostId?: string; anchorName?: string; title?: string; recordedAt: number }
+  { roomKey: string; data: XiaohongshuSsrResult; recordedAt: number }
 >();
-let xhsRateLimitUntil = 0;
-
-function rememberEndedXhsRoom(
-  roomId: string,
-  meta: { hostId?: string; anchorName?: string; title?: string }
-): void {
-  if (xhsEndedRoomCache.size >= 500 && !xhsEndedRoomCache.has(roomId)) {
-    const oldest = xhsEndedRoomCache.keys().next().value;
-    if (oldest) xhsEndedRoomCache.delete(oldest);
-  }
-  xhsEndedRoomCache.set(roomId, { ...meta, recordedAt: Date.now() });
-}
+const xhsActiveRooms = new Map<string, {
+  requests: number;
+  liveGeneration: number;
+  latestRequest: Map<string, number>;
+}>();
+let nextXhsRequest = 0;
+const xhsRateLimits = new Map<string, number>();
 
 async function fetchTextWithBodyTimeout(
   url: string,
@@ -2208,7 +2282,7 @@ async function fetchTextWithBodyTimeout(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const resp = await fetch(url, { ...init, signal: controller.signal });
+    const resp = await fetchFromPlatform(url, { ...init, signal: controller.signal });
     const status = resp.status;
     if (!resp.body) {
       const text = await resp.text();
@@ -2391,7 +2465,7 @@ function isXhsReplayTitle(title?: string): boolean {
 
 async function fetchXiaohongshuRoomMetaRaw(
   roomId: string,
-  roomUrl?: string
+  pageUrl: string
 ): Promise<XiaohongshuSsrResult> {
   const cleanId = roomId.trim();
   if (!isValidXiaohongshuRoomId(cleanId)) {
@@ -2404,7 +2478,7 @@ async function fetchXiaohongshuRoomMetaRaw(
   }
 
   const now = Date.now();
-  if (now < xhsRateLimitUntil) {
+  if (now < (xhsRateLimits.get(transportKey()) ?? 0)) {
     return {
       kind: 'rate_limited',
       roomId: cleanId,
@@ -2413,7 +2487,6 @@ async function fetchXiaohongshuRoomMetaRaw(
     };
   }
 
-  const pageUrl = sanitizeXiaohongshuLiveRoomUrl(roomUrl, cleanId);
   let respStatus = 0;
   let html = '';
   try {
@@ -2443,7 +2516,7 @@ async function fetchXiaohongshuRoomMetaRaw(
   }
 
   if (respStatus === 429 || respStatus === 461) {
-    xhsRateLimitUntil = Date.now() + 30_000;
+    xhsRateLimits.set(transportKey(), Date.now() + 30_000);
     return {
       kind: 'rate_limited',
       roomId: cleanId,
@@ -2542,9 +2615,9 @@ async function fetchXiaohongshuRoomMetaRaw(
     numericRoomStatus === 3 ||
     numericRoomStatus === 4
   ) {
-    rememberEndedXhsRoom(cleanId, { hostId, anchorName, title });
     return {
       kind: 'offline',
+      confirmedEnded: true,
       roomId: cleanId,
       hostId,
       anchorName,
@@ -2559,9 +2632,9 @@ async function fetchXiaohongshuRoomMetaRaw(
         ? liveStream.errorMessage.trim()
         : '';
     if (/结束|下播|关闭|不存在/.test(errMsg)) {
-      rememberEndedXhsRoom(cleanId, { hostId, anchorName, title });
       return {
         kind: 'offline',
+        confirmedEnded: true,
         roomId: cleanId,
         hostId,
         anchorName,
@@ -2602,8 +2675,6 @@ async function fetchXiaohongshuRoomMetaRaw(
     }
   }
 
-  // Confirmed live/replay invalidates any stale ended-room cache entry for this roomId
-  xhsEndedRoomCache.delete(cleanId);
   const kind = isXhsReplayTitle(title) ? 'replay' : 'live';
   return {
     kind,
@@ -2620,58 +2691,76 @@ async function fetchXiaohongshuRoomMetaRaw(
 
 async function fetchXiaohongshuRoomMeta(
   roomId: string,
-  options: { bypassShortCache?: boolean; allowEndedFastPath?: boolean; roomUrl?: string } = {}
+  options: { allowEndedFastPath?: boolean; roomUrl?: string; targetVersion?: number; freshDirect?: boolean } = {}
 ): Promise<XiaohongshuSsrResult> {
+  const signal = extractorTransport.getStore()?.signal;
+  signal?.throwIfAborted();
   const cleanId = roomId.trim();
   const now = Date.now();
+  const pageUrl = sanitizeXiaohongshuLiveRoomUrl(options.roomUrl, cleanId);
+  const pageUrlHash = crypto.createHash('sha256').update(pageUrl).digest('hex');
+  const roomKey = JSON.stringify([cleanId, pageUrlHash]);
+  const cacheKey = transportKey(JSON.stringify([roomKey, options.targetVersion]));
 
   if (options.allowEndedFastPath) {
-    const ended = xhsEndedRoomCache.get(cleanId);
-    if (ended && now - ended.recordedAt < 6 * 60 * 60 * 1000) {
-      return {
-        kind: 'offline',
-        roomId: cleanId,
-        hostId: ended.hostId,
-        anchorName: ended.anchorName,
-        title: ended.title,
-        h264Streams: [],
-      };
-    }
+    const ended = xhsEndedRoomCache.get(cacheKey);
+    if (ended && now - ended.recordedAt < 6 * 60 * 60 * 1000) return ended.data;
   }
 
-  if (!options.bypassShortCache) {
-    const cached = xhsShortMetaCache.get(cleanId);
-    if (cached && now < cached.expiresAt) {
-      return cached.data;
-    }
-  }
+  const cached = options.freshDirect ? undefined : xhsShortMetaCache.get(cacheKey);
+  if (cached && now < cached.expiresAt) return cached.data;
 
-  const inflight = xhsInFlightRequests.get(cleanId);
+  // 有独立取消期限的调用各自持有请求，不共享其他调用的中止信号。
+  const canShare = !signal && !options.freshDirect;
+  const inflight = canShare ? xhsInFlightRequests.get(cacheKey) : undefined;
   if (inflight) return inflight;
 
-  const task = fetchXiaohongshuRoomMetaRaw(cleanId, options.roomUrl)
+  const activeRoom = xhsActiveRooms.get(roomKey) ?? { requests: 0, liveGeneration: 0, latestRequest: new Map() };
+  xhsActiveRooms.set(roomKey, activeRoom);
+  activeRoom.requests += 1;
+  const request = ++nextXhsRequest;
+  activeRoom.latestRequest.set(cacheKey, request);
+  const generation = activeRoom.liveGeneration;
+  const task = fetchXiaohongshuRoomMetaRaw(cleanId, pageUrl)
     .then((res) => {
+      signal?.throwIfAborted();
+      if (activeRoom.latestRequest.get(cacheKey) !== request) return res;
       if (res.kind === 'live' || res.kind === 'replay') {
-        xhsEndedRoomCache.delete(cleanId);
-      }
-      if (res.kind === 'live' || res.kind === 'replay' || res.kind === 'offline') {
-        if (xhsShortMetaCache.size >= 200 && !xhsShortMetaCache.has(cleanId)) {
+        activeRoom.liveGeneration += 1;
+        for (const [key, entry] of xhsEndedRoomCache) {
+          if (entry.roomKey === roomKey) xhsEndedRoomCache.delete(key);
+        }
+        if (xhsShortMetaCache.size >= 200 && !xhsShortMetaCache.has(cacheKey)) {
           const oldest = xhsShortMetaCache.keys().next().value;
           if (oldest) xhsShortMetaCache.delete(oldest);
         }
-        xhsShortMetaCache.set(cleanId, { data: res, expiresAt: Date.now() + 6_000 });
+        xhsShortMetaCache.set(cacheKey, { data: res, expiresAt: Date.now() + 6_000 });
+      } else if (res.kind === 'offline' && res.confirmedEnded && generation === activeRoom.liveGeneration) {
+        if (xhsEndedRoomCache.size >= 500 && !xhsEndedRoomCache.has(cacheKey)) {
+          const oldest = xhsEndedRoomCache.keys().next().value;
+          if (oldest) xhsEndedRoomCache.delete(oldest);
+        }
+        xhsEndedRoomCache.set(cacheKey, { roomKey, data: res, recordedAt: Date.now() });
       }
       return res;
     })
     .finally(() => {
-      xhsInFlightRequests.delete(cleanId);
+      if (xhsInFlightRequests.get(cacheKey) === task) xhsInFlightRequests.delete(cacheKey);
+      activeRoom.requests -= 1;
+      if (!activeRoom.requests && xhsActiveRooms.get(roomKey) === activeRoom) xhsActiveRooms.delete(roomKey);
     });
 
-  xhsInFlightRequests.set(cleanId, task);
+  if (canShare) xhsInFlightRequests.set(cacheKey, task);
   return task;
 }
 
-export async function enrichXiaohongshuRoomMeta(
+export function enrichXiaohongshuRoomMeta(
+  roomId: string, roomUrl?: string, options: StreamTransportOptions = {}
+) {
+  return withTransport(options, () => enrichXiaohongshuRoomMetaInternal(roomId, roomUrl));
+}
+
+async function enrichXiaohongshuRoomMetaInternal(
   roomId: string,
   roomUrl?: string
 ): Promise<{
@@ -2680,7 +2769,7 @@ export async function enrichXiaohongshuRoomMeta(
   title?: string;
   status?: 'live' | 'replay' | 'offline';
 } | null> {
-  if (!roomId || roomId === 'home' || !isValidXiaohongshuRoomId(roomId)) return null;
+  if (!normalizeLiveTarget('xiaohongshu', roomId) || !isValidXiaohongshuRoomId(roomId)) return null;
   const meta = await fetchXiaohongshuRoomMeta(roomId, { roomUrl }).catch(() => null);
   if (!meta) return null;
   const status =
@@ -2699,6 +2788,18 @@ async function probeXiaohongshuDirectFlv(
   flvUrl: string,
   probeSafety?: { enforcePublic?: boolean; allowLoopbackForTest?: boolean }
 ): Promise<boolean> {
+  if (extractorTransport.getStore()) {
+    try {
+      const response = await fetchFromPlatform(flvUrl, {
+        headers: { Range: 'bytes=0-2', Referer: 'https://www.xiaohongshu.com/', 'User-Agent': DESKTOP_UA },
+      }, { stopAfterBytes: 3, timeoutMs: 3500 });
+      if (!response.ok) return false;
+      const signature = new Uint8Array(await response.arrayBuffer());
+      return signature[0] === 0x46 && signature[1] === 0x4c && signature[2] === 0x56;
+    } catch {
+      return false;
+    }
+  }
   if (probeSafety?.enforcePublic) {
     try {
       const res = await probeVerifiedPublicUrl(flvUrl, {
@@ -2764,7 +2865,10 @@ async function extractXiaohongshu(req: DirectStreamRequest): Promise<DirectStrea
     };
   }
 
-  const meta = await fetchXiaohongshuRoomMeta(cleanId, { roomUrl: req.roomUrl });
+  const meta = await fetchXiaohongshuRoomMeta(cleanId, {
+    roomUrl: req.roomUrl,
+    freshDirect: Boolean(req.roomUrl),
+  });
 
   if (meta.kind === 'offline') {
     return {
@@ -2792,6 +2896,9 @@ async function extractXiaohongshu(req: DirectStreamRequest): Promise<DirectStrea
     hlsUrls: string[];
   }
 
+  const supportsFlv = req.supportedContainers?.flv !== false;
+  const supportsHls = req.supportedContainers?.hls !== false;
+  let usedProbedFlv = false;
   const buckets = new Map<string, XhsQualityBucket>();
 
   const ensureBucket = (rawQType?: string, rawQName?: string): XhsQualityBucket => {
@@ -2828,8 +2935,8 @@ async function extractXiaohongshu(req: DirectStreamRequest): Promise<DirectStrea
       } catch {
         continue;
       }
-      const isFlv = pathname.endsWith('.flv');
-      const isHls = pathname.endsWith('.m3u8');
+      const isFlv = supportsFlv && pathname.endsWith('.flv');
+      const isHls = supportsHls && pathname.endsWith('.m3u8');
       if ((!isFlv && !isHls) || isXiaohongshuHevcStreamPath(pathname)) continue;
 
       const bucket = ensureBucket(item.quality_type, item.quality_type_name);
@@ -2856,7 +2963,7 @@ async function extractXiaohongshu(req: DirectStreamRequest): Promise<DirectStrea
     }
   }
 
-  if (buckets.size === 0 && (meta.kind === 'live' || meta.kind === 'replay')) {
+  if (supportsFlv && buckets.size === 0 && (meta.kind === 'live' || meta.kind === 'replay')) {
     const fallbackCandidates = [
       meta.deeplinkFlvUrl,
       `https://live-source-play.xhscdn.com/live/${cleanId}.flv`,
@@ -2880,6 +2987,7 @@ async function extractXiaohongshu(req: DirectStreamRequest): Promise<DirectStrea
           allowLoopbackForTest: req.allowLoopbackProbeForTest,
         })
       ) {
+        usedProbedFlv = true;
         const bucket = ensureBucket('HD', '原画');
         const lineMeta = classifyXhsLineFromUrl(candidate);
         bucket.flvByLine.set(lineMeta.id, { ...lineMeta, url: candidate });
@@ -2986,16 +3094,27 @@ async function extractXiaohongshu(req: DirectStreamRequest): Promise<DirectStrea
     avatarUrl: meta.avatarUrl,
     coverUrl: meta.coverUrl,
     flvUrl: selectedFlv,
+    flvCodec: selectedFlv && !usedProbedFlv ? 'avc' : undefined,
     hlsUrl: selectedHls,
+    hlsCodec: selectedHls ? 'avc' : undefined,
     referer: XHS_WEB_REFERER,
     qualities,
     lines,
   };
 }
 
-export async function resolveDirectStream(
-  req: DirectStreamRequest,
-  liveSession: Session
+function directStreamCodec(value?: string): DirectStreamCodec | undefined {
+  return value === 'avc' || value === 'hevc' || value === 'av1' ? value : undefined;
+}
+
+export function resolveDirectStream(
+  req: DirectStreamRequest, liveSession: Session, options: StreamTransportOptions = {}
+): Promise<DirectStreamResult> {
+  return withTransport(options, () => resolveDirectStreamInternal(req, liveSession));
+}
+
+async function resolveDirectStreamInternal(
+  req: DirectStreamRequest, liveSession: Session
 ): Promise<DirectStreamResult> {
   const defaultReferers: Record<PlatformId, string> = {
     huya: 'https://www.huya.com/',
@@ -3006,6 +3125,17 @@ export async function resolveDirectStream(
   };
 
   try {
+    const target = normalizeLiveTarget(req.platform, req.roomId);
+    if (extractorTransport.getStore()) {
+      if (!target) throw new Error('请选择有效的直播间');
+      req = { ...req, ...target };
+    }
+    const { lineId, supportedContainers } = req;
+    if (lineId && supportedContainers &&
+        ((!supportedContainers.hls && /^hls(?:-|$)/i.test(lineId)) ||
+         (!supportedContainers.flv && /^flv(?:-|$)/i.test(lineId)))) {
+      req = { ...req, lineId: undefined };
+    }
     let result: DirectStreamResult;
     switch (req.platform) {
       case 'huya':
@@ -3068,7 +3198,9 @@ export async function resolveDirectStream(
   }
 }
 
-async function checkSingleLiveStatus(item: LiveStatusCheckItem): Promise<LiveRoomStatus> {
+type VersionedStatusCheckItem = LiveStatusCheckItem & { targetVersion?: number };
+
+async function checkSingleLiveStatus(item: VersionedStatusCheckItem): Promise<LiveRoomStatus> {
   const checkedAt = Date.now();
   try {
     switch (item.platform) {
@@ -3108,7 +3240,7 @@ async function checkSingleLiveStatus(item: LiveStatusCheckItem): Promise<LiveRoo
       }
 
       case 'douyu': {
-        const { room } = await resolveDouyuRealRid(item.roomId);
+        const { room } = await resolveDouyuRealRidInternal(item.roomId);
         if (!room) return { status: 'unknown', roomId: item.roomId, checkedAt };
         const status =
           room.show_status === 1
@@ -3230,6 +3362,7 @@ async function checkSingleLiveStatus(item: LiveStatusCheckItem): Promise<LiveRoo
         const meta = await fetchXiaohongshuRoomMeta(item.roomId, {
           allowEndedFastPath: true,
           roomUrl: item.roomUrl,
+          targetVersion: item.targetVersion,
         });
         if (meta.kind === 'live' || meta.kind === 'replay') {
           return {
@@ -3270,11 +3403,11 @@ async function checkSingleLiveStatus(item: LiveStatusCheckItem): Promise<LiveRoo
 }
 
 async function checkBilibiliStatusesBatch(
-  items: LiveStatusCheckItem[],
+  items: VersionedStatusCheckItem[],
   results: Record<string, LiveRoomStatus>
-): Promise<LiveStatusCheckItem[]> {
+): Promise<VersionedStatusCheckItem[]> {
   if (items.length <= 1) return items;
-  const fallback: LiveStatusCheckItem[] = [];
+  const fallback: VersionedStatusCheckItem[] = [];
   const checkedAt = Date.now();
 
   for (let start = 0; start < items.length; start += 30) {
@@ -3337,10 +3470,10 @@ async function checkBilibiliStatusesBatch(
           continue;
         }
         if (info.uid && info.uname?.trim()) {
-          bilibiliAnchorCache.set(info.uid, info.uname.trim());
+          bilibiliAnchorCache.set(transportKey(info.uid), info.uname.trim());
         }
         if (info.room_id) {
-          bilibiliRealRidCache.set(item.roomId, {
+          bilibiliRealRidCache.set(transportKey(item.roomId), {
             realRid: String(info.room_id),
             uid: info.uid,
           });
@@ -3364,12 +3497,24 @@ async function checkBilibiliStatusesBatch(
   return fallback;
 }
 
-export async function checkLiveStatuses(
-  items: LiveStatusCheckItem[]
+export function checkLiveStatuses(
+  items: VersionedStatusCheckItem[], options: StreamTransportOptions = {}
 ): Promise<Record<string, LiveRoomStatus>> {
-  const results: Record<string, LiveRoomStatus> = {};
-  if (!Array.isArray(items) || items.length === 0) return results;
+  return withTransport(options, () => checkLiveStatusesInternal(items));
+}
 
+async function checkLiveStatusesInternal(
+  items: VersionedStatusCheckItem[]
+): Promise<Record<string, LiveRoomStatus>> {
+  const results: Record<string, LiveRoomStatus> = Object.create(null);
+  if (!Array.isArray(items) || items.length === 0) return { ...results };
+
+  if (extractorTransport.getStore()) {
+    items = items.flatMap((item) => {
+      const target = normalizeLiveTarget(item.platform, item.roomId);
+      return target ? [{ ...item, ...target }] : [];
+    });
+  }
   const biliItems = items.filter((i) => i.platform === 'bilibili');
   const otherItems = items.filter((i) => i.platform !== 'bilibili');
 
@@ -3383,7 +3528,7 @@ export async function checkLiveStatuses(
   ]);
 
   const remaining = [...otherItems, ...biliFallback];
-  if (remaining.length === 0) return results;
+  if (remaining.length === 0) return { ...results };
 
   const concurrency = 6;
   let cursor = 0;
@@ -3400,5 +3545,5 @@ export async function checkLiveStatuses(
   await Promise.all(
     Array.from({ length: Math.min(concurrency, remaining.length) }, () => worker())
   );
-  return results;
+  return { ...results };
 }

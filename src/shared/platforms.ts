@@ -304,7 +304,7 @@ export function formatBossKeyShortcut(shortcut: unknown, platform?: NodeJS.Platf
 export function getVisibleGroups(
   customGroups: string[] = [],
   hiddenDefaultGroups: string[] = [],
-  channels: Channel[] = []
+  channels: ReadonlyArray<Pick<Channel, 'group'>> = []
 ): string[] {
   const hiddenSet = new Set(hiddenDefaultGroups.filter((g) => g && g !== '全部'));
   const set = new Set<string>(['全部']);
@@ -590,18 +590,30 @@ export function getChannelDedupKey(
   return `${channel.platform}:${channel.roomId.trim().toLowerCase()}`;
 }
 
+export function isValidLiveRoomId(platform: PlatformId, roomId: unknown): roomId is string {
+  if (typeof roomId !== 'string' || /\s|xsec_token/i.test(roomId)) return false;
+  if (platform === 'xiaohongshu') return isValidXiaohongshuRoomId(roomId);
+  if (platform === 'bilibili') return /^\d{1,20}$/.test(roomId);
+  return /^[A-Za-z0-9_.-]{1,64}$/.test(roomId);
+}
+
+export function isSafeChannelId(value: unknown): value is string {
+  return typeof value === 'string' &&
+    /^[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,63}$/.test(value) &&
+    !/xsec_token/i.test(value) && !Object.hasOwn(Object.prototype, value);
+}
+
 export function createUniqueChannelId(
   platform: ChannelPlatform,
-  roomId: string,
+  _roomId: string,
   existingIds: ReadonlySet<string>,
   preferredId?: string,
   now = Date.now()
 ): string {
-  const trimmedPreferred = preferredId?.trim();
-  if (trimmedPreferred && !existingIds.has(trimmedPreferred)) {
-    return trimmedPreferred;
+  if (isSafeChannelId(preferredId) && !existingIds.has(preferredId)) {
+    return preferredId;
   }
-  const base = `${platform}-${roomId}-${now}`;
+  const base = `${platform}-channel-${now.toString(36)}`;
   if (!existingIds.has(base)) {
     return base;
   }
@@ -683,6 +695,8 @@ export function parseBackupChannels(rawChannels: unknown[], now = Date.now()): C
     'web',
   ]);
   const validChannels: Channel[] = [];
+  const ids = new Set(rawChannels.flatMap((raw) => isSafeChannelId((raw as Partial<Channel> | null)?.id)
+    ? [(raw as Channel).id] : []));
 
   rawChannels.forEach((raw, idx) => {
     if (!raw || typeof raw !== 'object') return;
@@ -690,33 +704,35 @@ export function parseBackupChannels(rawChannels: unknown[], now = Date.now()): C
     if (
       !c.platform ||
       !validPlatforms.has(c.platform) ||
-      typeof c.url !== 'string' ||
-      (c.platform !== 'web' && typeof c.roomId !== 'string')
+      typeof c.url !== 'string'
     ) {
       return;
     }
     const url = c.url.trim();
     if (!url) return;
-    const rawRoomId = typeof c.roomId === 'string' ? c.roomId.trim() : '';
-    const roomId = rawRoomId || (c.platform === 'web' ? buildWebRoomId(url) : '');
-    if (!roomId) return;
-    if (
-      c.platform === 'xiaohongshu' &&
-      roomId.toLowerCase() !== 'home' &&
-      !isValidXiaohongshuRoomId(roomId)
-    ) {
-      return;
+    const rawRoomId = c.roomId;
+    let roomId: string;
+    if (c.platform === 'web') {
+      roomId = typeof rawRoomId === 'string' && rawRoomId.trim() ? rawRoomId.trim() : buildWebRoomId(url);
+    } else if (typeof rawRoomId === 'string' && rawRoomId.toLowerCase() === 'home') {
+      roomId = 'home';
+    } else if (isValidLiveRoomId(c.platform, rawRoomId)) {
+      roomId = rawRoomId;
+    } else {
+      const target = parseLiveInput(url);
+      if (!target.ok || target.platform !== c.platform || !isValidLiveRoomId(c.platform, target.roomId)) return;
+      roomId = target.roomId;
     }
+    if (!roomId) return;
     const hostId =
       c.platform === 'xiaohongshu' ? sanitizeXiaohongshuHostId(c.hostId) : undefined;
 
+    const id = isSafeChannelId(c.id) ? c.id : createUniqueChannelId(c.platform, roomId, ids, undefined, now);
+    ids.add(id);
     validChannels.push({
-      id:
-        typeof c.id === 'string' && c.id.trim()
-          ? c.id.trim()
-          : `${c.platform}-${roomId}-${now}-${idx}`,
+      id,
       platform: c.platform,
-      roomId: c.platform === 'xiaohongshu' && roomId.toLowerCase() === 'home' ? 'home' : roomId,
+      roomId,
       ...(hostId ? { hostId } : {}),
       name:
         typeof c.name === 'string' && c.name.trim()

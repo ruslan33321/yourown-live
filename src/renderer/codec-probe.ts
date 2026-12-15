@@ -1,25 +1,32 @@
+import Hls from 'hls.js';
+import mpegts from 'mpegts.js';
 import type { ClientCodecCapabilities, CodecProbeResult } from '../shared/types';
 
 let cachedMseHevc: boolean | null = null;
 let cachedProbe: CodecProbeResult | null = null;
 
+function getMediaSource(): typeof MediaSource | undefined {
+  if (typeof MediaSource !== 'undefined') return MediaSource;
+  return (globalThis as typeof globalThis & { ManagedMediaSource?: typeof MediaSource }).ManagedMediaSource;
+}
+
 /**
- * Probes whether Chromium's MediaSource Extensions (MSE) pipeline supports HEVC (H.265) fMP4
- * playback (used by both mpegts.js Enhanced/CodecID-12 FLV transmuxing and hls.js fMP4).
+ * 探测 mpegts.js 与 hls.js 使用的 MSE 管线能否播放 HEVC fMP4。
  */
 export function supportsMseHevc(): boolean {
   if (cachedMseHevc !== null) return cachedMseHevc;
   try {
-    if (typeof MediaSource === 'undefined' || typeof MediaSource.isTypeSupported !== 'function') {
+    const source = getMediaSource();
+    if (!source || typeof source.isTypeSupported !== 'function') {
       cachedMseHevc = false;
       return false;
     }
     cachedMseHevc =
-      MediaSource.isTypeSupported('video/mp4; codecs="hvc1.1.6.L150.B0"') ||
-      MediaSource.isTypeSupported('video/mp4; codecs="hvc1.1.6.L120.90"') ||
-      MediaSource.isTypeSupported('video/mp4; codecs="hev1.1.6.L120.90"') ||
-      MediaSource.isTypeSupported('video/mp4; codecs="hvc1.1.6.L93.B0"') ||
-      MediaSource.isTypeSupported('video/mp4; codecs="hev1.1.6.L93.B0"');
+      source.isTypeSupported('video/mp4; codecs="hvc1.1.6.L150.B0"') ||
+      source.isTypeSupported('video/mp4; codecs="hvc1.1.6.L120.90"') ||
+      source.isTypeSupported('video/mp4; codecs="hev1.1.6.L120.90"') ||
+      source.isTypeSupported('video/mp4; codecs="hvc1.1.6.L93.B0"') ||
+      source.isTypeSupported('video/mp4; codecs="hev1.1.6.L93.B0"');
     return cachedMseHevc;
   } catch {
     cachedMseHevc = false;
@@ -38,13 +45,12 @@ export function probeCodecCapabilities(): CodecProbeResult {
   );
   const av1 = Boolean(v.canPlayType('video/mp4; codecs="av01.0.04M.08"'));
 
-  const hasMse = typeof MediaSource !== 'undefined' && typeof MediaSource.isTypeSupported === 'function';
-  const mseH264 = hasMse && MediaSource.isTypeSupported('video/mp4; codecs="avc1.640028"');
+  const source = getMediaSource();
+  const canPlayMse = (mimeType: string) => typeof source?.isTypeSupported === 'function' && source.isTypeSupported(mimeType);
+  const mseH264 = canPlayMse('video/mp4; codecs="avc1.640028"');
   const mseHevc = supportsMseHevc();
-  const mseAv1 =
-    hasMse &&
-    (MediaSource.isTypeSupported('video/mp4; codecs="av01.0.08M.08"') ||
-      MediaSource.isTypeSupported('video/mp4; codecs="av01.0.04M.08"'));
+  const mseAv1 = canPlayMse('video/mp4; codecs="av01.0.08M.08"') ||
+    canPlayMse('video/mp4; codecs="av01.0.04M.08"');
   const workerMse = typeof Worker !== 'undefined';
 
   cachedProbe = {
@@ -55,6 +61,9 @@ export function probeCodecCapabilities(): CodecProbeResult {
     mseHevc,
     mseAv1,
     workerMse,
+    flvMse: mpegts.isSupported(),
+    hlsJs: Hls.isSupported(),
+    nativeHls: Boolean(v.canPlayType('application/vnd.apple.mpegurl')),
     userAgent: navigator.userAgent,
   };
   return cachedProbe;
@@ -66,4 +75,18 @@ export function getClientFlvCodecCapabilities(): ClientCodecCapabilities {
     hevcFlv: p.mseHevc,
     av1Flv: p.mseAv1,
   };
+}
+
+export function canScriptControlVolume(): boolean {
+  const { userAgent, maxTouchPoints } = navigator;
+  if (/iPad|iPhone|iPod/i.test(userAgent) || (/Macintosh/i.test(userAgent) && maxTouchPoints > 1)) {
+    return false;
+  }
+  try {
+    const video = document.createElement('video');
+    video.volume = 0.5;
+    return video.volume === 0.5;
+  } catch {
+    return false;
+  }
 }

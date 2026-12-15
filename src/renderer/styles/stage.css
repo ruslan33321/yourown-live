@@ -252,7 +252,7 @@
   border-radius: var(--r-pill);
   background: var(--hud-bg-solid);
   font-size: 11px;
-  font-weight: 650;
+  font-weight: 500;
   opacity: 0;
   transition: opacity var(--dur-fast) var(--ease);
 }
@@ -366,8 +366,8 @@
 .pane-title {
   min-width: 0;
   max-width: 260px;
-  font-size: 12.5px;
-  font-weight: 600;
+  font-size: var(--text-body);
+  font-weight: 500;
   color: var(--hud-text);
   white-space: nowrap;
   overflow: hidden;
@@ -384,7 +384,7 @@
   gap: 5px;
   padding: 0 8px;
   border-radius: 7px;
-  font-size: 11.5px;
+  font-size: var(--text-caption);
   font-weight: 500;
   white-space: nowrap;
   color: var(--hud-text);
@@ -445,6 +445,58 @@ span.pane-btn.login-hint:not(:has(svg)) {
   overflow: hidden;
   text-overflow: ellipsis;
   pointer-events: none;
+}
+
+.pane-delay-control {
+  position: relative;
+}
+
+.pane-toolbar-right .pane-delay-control > .pane-btn {
+  width: auto;
+  padding-inline: 6px;
+}
+
+.pane-toolbar-right .pane-delay-control > .pane-btn > span {
+  display: inline;
+}
+
+.pane-delay-editor {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 1;
+  display: flex;
+  align-items: end;
+  gap: 8px;
+  width: max-content;
+  padding: 8px;
+  color: var(--text-primary);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+}
+
+.pane-delay-editor label {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.pane-delay-editor input {
+  width: 100%;
+  padding: 4px 6px;
+  color: inherit;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+}
+
+.pane-toolbar-right .pane-delay-editor .pane-btn {
+  width: auto;
+  padding-inline: 8px;
+  color: var(--text-primary);
+  background: var(--bg-surface);
+  border-color: var(--border);
 }
 
 select.pane-btn,
@@ -626,16 +678,17 @@ select.pane-btn option {
 }
 
 .pane-empty-title {
-  font-size: 15px;
-  font-weight: 650;
+  font-size: var(--text-heading);
+  font-weight: 600;
   letter-spacing: -0.01em;
   color: var(--text-1);
 }
 
 .pane-empty-sub {
   max-width: 360px;
+  text-wrap: balance;
   margin-top: -6px;
-  font-size: 12px;
+  font-size: var(--text-body);
   line-height: 1.6;
   color: var(--text-3);
 }
@@ -666,7 +719,8 @@ select.pane-btn option {
   border: none;
   background: transparent;
   box-shadow: none;
-  font-size: 12.5px;
+  font-size: var(--text-body);
+  text-overflow: ellipsis;
 }
 
 .pane-quick-form .primary-btn {
@@ -688,7 +742,7 @@ select.pane-btn option {
   height: 28px;
   padding: 0 11px;
   border-radius: var(--r-pill);
-  font-size: 11.5px;
+  font-size: var(--text-caption);
   color: var(--text-2);
   background: var(--bg-surface);
   border: 1px solid var(--border);
@@ -697,6 +751,11 @@ select.pane-btn option {
     border-color var(--dur) var(--ease),
     color var(--dur) var(--ease),
     transform var(--dur-fast) var(--ease);
+}
+
+.quick-channel-chip > span:first-child {
+  flex-shrink: 0;
+  font-weight: 500;
 }
 
 .quick-channel-chip > span:last-child {
@@ -894,8 +953,8 @@ select.pane-btn option {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  font-size: 12.5px;
-  font-weight: 600;
+  font-size: var(--text-body);
+  font-weight: 500;
   color: var(--hud-text);
   white-space: nowrap;
 }
@@ -971,6 +1030,16 @@ select.pane-btn option {
   display: flex;
   border: none;
   background: #000;
+}
+
+@container pane (max-height: 320px) {
+  .pane-empty {
+    padding-top: 48px;
+  }
+
+  .pane-empty-card {
+    gap: 11px;
+  }
 }
 
 @container pane (max-height: 230px) {
@@ -1214,7 +1283,7 @@ html[data-theme='dark'] .pane-webview.is-free-web {
   border: 1px solid transparent;
   background: var(--bg-track);
   color: var(--text-1);
-  font-size: 11.5px;
+  font-size: var(--text-caption);
   user-select: text;
   transition:
     border-color var(--dur) var(--ease),

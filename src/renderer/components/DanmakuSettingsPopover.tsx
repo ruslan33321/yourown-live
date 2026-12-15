@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Plus, X } from 'lucide-react';
 import {
   DANMAKU_FONT_SIZE_MAX,
@@ -26,7 +26,7 @@ function sliderFill(value: number, min: number, max: number): React.CSSPropertie
 }
 
 interface DanmakuSettingsPopoverProps {
-  variant: 'topbar' | 'player';
+  variant: 'topbar' | 'player' | 'pad';
   area: DanmakuArea;
   opacity: number;
   fontSize: number;
@@ -61,6 +61,7 @@ export function DanmakuSettingsPopover({
   onChangeShowSuperChat,
 }: DanmakuSettingsPopoverProps) {
   const [kwInput, setKwInput] = useState('');
+  const keywordInputRef = useRef<HTMLInputElement>(null);
 
   const handleAddKeyword = () => {
     const trimmed = kwInput.trim();
@@ -201,6 +202,7 @@ export function DanmakuSettingsPopover({
         </div>
         <div className="dm-kw-input-row">
           <input
+            ref={keywordInputRef}
             className="text-input dm-kw-input"
             value={kwInput}
             placeholder="关键词或 /正则/"
@@ -215,6 +217,9 @@ export function DanmakuSettingsPopover({
           <button
             type="button"
             className="dm-kw-add-btn"
+            onPointerDown={(event) => {
+              if (variant === 'pad' && document.activeElement === keywordInputRef.current) event.preventDefault();
+            }}
             onClick={handleAddKeyword}
             title="添加屏蔽词"
           >

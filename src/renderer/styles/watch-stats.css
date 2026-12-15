@@ -61,7 +61,7 @@
 
 .ws-subtitle {
   margin-top: 2px;
-  font-size: 11.5px;
+  font-size: var(--text-caption);
   color: var(--text-3);
 }
 
@@ -234,8 +234,8 @@ html[data-theme='dark'] .ws-period-btn.active {
 }
 
 .ws-kpi-value {
-  font-size: 17px;
-  font-weight: 700;
+  font-size: 18px;
+  font-weight: 600;
   letter-spacing: -0.02em;
   color: var(--text-1);
   font-variant-numeric: tabular-nums;
@@ -321,8 +321,8 @@ html[data-theme='dark'] .ws-period-btn.active {
 }
 
 .ws-panel-title {
-  font-size: 12px;
-  font-weight: 700;
+  font-size: var(--text-body);
+  font-weight: 600;
   color: var(--text-1);
 }
 
@@ -604,8 +604,8 @@ html[data-theme='dark'] .ws-period-btn.active {
 }
 
 .ws-lb-title {
-  font-size: 13px;
-  font-weight: 700;
+  font-size: var(--text-title);
+  font-weight: 600;
   color: var(--text-1);
 }
 
@@ -688,7 +688,7 @@ html[data-theme='dark'] .ws-pf-pill.active {
   border: 1px solid var(--border);
   background: var(--bg-surface-2);
   color: var(--text-1);
-  font-size: 11.5px;
+  font-size: var(--text-caption);
   user-select: text;
   transition:
     border-color var(--dur) var(--ease),
@@ -716,7 +716,7 @@ html[data-theme='dark'] .ws-pf-pill.active {
 .ws-sort-select {
   height: 27px !important;
   padding: 0 8px !important;
-  font-size: 11.5px !important;
+  font-size: var(--text-caption) !important;
   max-width: 116px;
 }
 
@@ -826,7 +826,7 @@ html[data-theme='dark'] .ws-rank-badge.top-3 {
 
 .ws-lb-name {
   font-size: 13px;
-  font-weight: 700;
+  font-weight: 500;
   color: var(--text-1);
   white-space: nowrap;
   overflow: hidden;
@@ -870,7 +870,7 @@ html[data-theme='dark'] .ws-rank-badge.top-3 {
 
 .ws-lb-duration {
   font-size: 13px;
-  font-weight: 700;
+  font-weight: 500;
   color: var(--text-1);
 }
 
@@ -901,7 +901,7 @@ html[data-theme='dark'] .ws-rank-badge.top-3 {
   align-items: center;
   flex-wrap: wrap;
   gap: 5px;
-  font-size: 11px;
+  font-size: var(--text-caption);
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
 }
@@ -934,8 +934,8 @@ html[data-theme='dark'] .ws-rank-badge.top-3 {
   align-items: center;
   justify-content: center;
   gap: 4px;
-  font-size: 11.5px;
-  font-weight: 600;
+  font-size: var(--text-caption);
+  font-weight: 500;
   color: var(--text-2);
   background: var(--bg-surface);
   border: 1px solid var(--border);
@@ -998,7 +998,7 @@ html[data-theme='dark'] .ws-rank-badge.top-3 {
 
 .ws-empty-sub {
   max-width: 380px;
-  font-size: 11.5px;
+  font-size: var(--text-caption);
   line-height: 1.55;
   color: var(--text-3);
 }
@@ -1016,7 +1016,7 @@ html[data-theme='dark'] .ws-rank-badge.top-3 {
 }
 
 .ws-footer-left {
-  font-size: 11.5px;
+  font-size: var(--text-caption);
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
 }

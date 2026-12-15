@@ -316,9 +316,11 @@ export function RemoteApp() {
             if (pending) {
               window.clearTimeout(pending.timer);
               pendingAckFeedbackRef.current.delete(msg.cmdId);
-              if (pending.feedback) {
-                showToast(pending.feedback);
-              }
+            }
+            if (msg.ok === false) {
+              showToast(typeof msg.error === 'string' ? msg.error : '操作失败');
+            } else if (pending?.feedback) {
+              showToast(pending.feedback);
             }
             return;
           }

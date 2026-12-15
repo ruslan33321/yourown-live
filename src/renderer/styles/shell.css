@@ -60,8 +60,8 @@
 
 .boot-title {
   margin-top: 4px;
-  font-size: 19px;
-  font-weight: 700;
+  font-size: 20px;
+  font-weight: 600;
   letter-spacing: -0.02em;
   color: var(--text-1);
 }
@@ -70,6 +70,15 @@
   font-size: 12px;
   color: var(--text-3);
   letter-spacing: 0.02em;
+}
+
+.state-persistence-warning {
+  flex: 0 0 auto;
+  padding: 6px 16px;
+  color: var(--warning);
+  background: var(--warning-soft);
+  font-size: 12px;
+  text-align: center;
 }
 
 /* ---------------------------------------------------------------------------
@@ -107,8 +116,16 @@
   -webkit-app-region: no-drag;
 }
 
+.topbar-left {
+  flex: 1;
+}
+
 .topbar-left .brand {
   -webkit-app-region: drag;
+}
+
+.topbar-right {
+  flex-shrink: 0;
 }
 
 .tb-sep {
@@ -120,6 +137,9 @@
 }
 
 .brand {
+  container: brand / inline-size;
+  flex: 0 1 180px;
+  min-width: 34px;
   display: flex;
   align-items: center;
   gap: 9px;
@@ -144,8 +164,8 @@
 }
 
 .brand-name {
-  font-size: 13.5px;
-  font-weight: 700;
+  font-size: var(--text-title);
+  font-weight: 600;
   letter-spacing: -0.02em;
   white-space: nowrap;
 }
@@ -156,11 +176,20 @@
   align-items: center;
   padding: 0 5px;
   border-radius: 5px;
-  font-size: 9.5px;
-  font-weight: 700;
+  font-size: 10px;
+  font-weight: 600;
   letter-spacing: 0.08em;
   color: var(--accent-text);
   background: var(--accent-soft);
+}
+
+/* Leave the controls usable when the stage stepper or update badge needs more room. */
+@container brand (max-width: 165px) {
+  .brand-chip { display: none; }
+}
+
+@container brand (max-width: 125px) {
+  .brand-name { display: none; }
 }
 
 /* Square ghost button used across the toolbar */
@@ -252,6 +281,7 @@
 /* Layout switcher with miniature split glyphs */
 .layout-group,
 .stage-dock-stepper {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 2px;
@@ -261,10 +291,9 @@
 }
 
 .stage-dock-stepper {
-  flex-shrink: 0;
   color: var(--text-2);
   font-size: 12px;
-  font-weight: 650;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
 
@@ -295,6 +324,16 @@
     background var(--dur) var(--ease),
     color var(--dur) var(--ease),
     box-shadow var(--dur) var(--ease);
+}
+
+@media (max-width: 1100px) {
+  .layout-group .layout-pill {
+    width: 29px;
+  }
+
+  .topbar-right {
+    gap: 2px;
+  }
 }
 
 .layout-pill:hover {
@@ -338,7 +377,7 @@ html[data-theme='dark'] .layout-pill.active {
   padding: 0 10px 0 9px;
   border-radius: var(--r-sm);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--text-1);
   background: var(--bg-surface);
   border: 1px solid var(--border);
@@ -392,7 +431,7 @@ html[data-theme='dark'] .layout-pill.active {
   padding: 0 10px;
   border-radius: var(--r-sm);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--success);
   background: var(--success-soft);
   white-space: nowrap;
@@ -534,7 +573,7 @@ html[data-theme='dark'] .layout-pill.active {
   top: calc(100% + 8px);
   right: 0;
   z-index: 60;
-  width: 248px;
+  width: 272px;
   padding: 6px;
   border-radius: var(--r-lg);
   background: var(--bg-surface);
@@ -546,8 +585,8 @@ html[data-theme='dark'] .layout-pill.active {
 
 .menu-popover-title {
   padding: 6px 8px 4px;
-  font-size: 11px;
-  font-weight: 600;
+  font-size: var(--text-caption);
+  font-weight: 500;
   color: var(--text-3);
   letter-spacing: 0.02em;
 }
@@ -633,13 +672,13 @@ html[data-theme='dark'] .layout-pill.active {
 }
 
 .menu-switch-text strong {
-  font-size: 12.5px;
-  font-weight: 600;
+  font-size: var(--text-body);
+  font-weight: 500;
   color: var(--text-1);
 }
 
 .menu-switch-text span {
-  font-size: 11px;
+  font-size: var(--text-caption);
   color: var(--text-3);
 }
 

@@ -106,6 +106,7 @@ export interface AppSettings {
   danmakuMode?: DanmakuMode;
   danmakuBlockKeywords?: string[];
   danmakuShowSuperChat?: boolean;
+  roomPlaybackDelaySeconds?: Record<string, number>;
   theme?: ThemeMode;
   channelSortMode?: ChannelSortMode;
   customGroups?: string[];
@@ -135,6 +136,7 @@ export interface PersistedState {
   channels: Channel[];
   settings: AppSettings;
   revision?: number;
+  libraryRevision?: number;
 }
 
 export interface WebviewPurifyConfig {
@@ -157,6 +159,9 @@ export interface StreamOptionsInfo {
 }
 
 export interface CodecProbeResult {
+  flvMse?: boolean;
+  hlsJs?: boolean;
+  nativeHls?: boolean;
   h264: boolean;
   hevc: boolean;
   av1: boolean;
@@ -215,11 +220,13 @@ export interface DirectStreamRequest {
   platform: PlatformId;
   roomId: string;
   roomUrl?: string;
+  playerBinding?: { channelId: string; expectedUrl: string };
   qualityId?: string;
   lineId?: string;
   autoHighestQuality?: boolean;
   supportsHevc?: boolean;
   supportedCodecs?: ClientCodecCapabilities;
+  supportedContainers?: { flv: boolean; hls: boolean };
   /**
    * When true, any upstream CDN speed/fallback probes must pass hop-by-hop
    * public-unicast DNS validation and pinned IP connection before touching sockets.
@@ -228,10 +235,14 @@ export interface DirectStreamRequest {
   allowLoopbackProbeForTest?: boolean;
 }
 
+export type DirectStreamCodec = 'avc' | 'hevc' | 'av1';
+
 export interface DirectStreamResult {
+  playerObservation?: PlayerLiveStatusObservation;
   ok: boolean;
   platform: PlatformId;
   roomId: string;
+  canonicalRoomId?: string;
   hostId?: string;
   status: 'live' | 'offline' | 'error';
   title?: string;
@@ -240,9 +251,11 @@ export interface DirectStreamResult {
   coverUrl?: string;
   category?: string;
   flvUrl?: string;
+  flvCodec?: DirectStreamCodec;
   flvFallbackUrl?: string;
   flvFallbackQualityId?: string;
   hlsUrl?: string;
+  hlsCodec?: DirectStreamCodec;
   referer: string;
   qualities: StreamOptionItem[];
   lines: StreamOptionItem[];
@@ -275,6 +288,7 @@ export interface SuperChatItem {
 
 export interface SuperChatSnapshot {
   slotIndex: number;
+  deliveryRoomKey?: string;
   platform: PlatformId;
   roomId: string;
   roomKey: string;
@@ -285,6 +299,7 @@ export interface SuperChatSnapshot {
 
 export interface SuperChatEvent {
   slotIndex: number;
+  deliveryRoomKey?: string;
   platform: PlatformId;
   roomKey: string;
   leaseGeneration: number;
@@ -297,6 +312,7 @@ export interface SuperChatEvent {
 export interface DanmakuMessage {
   id: string;
   slotIndex: number;
+  deliveryRoomKey?: string;
   platform: PlatformId;
   user: string;
   text: string;
@@ -315,11 +331,105 @@ export interface SendDanmakuResult {
 
 export type LiveStatusState = 'live' | 'replay' | 'offline' | 'unknown';
 
+export type PadLayoutMode = 'single' | 'split-h' | 'split-v' | 'stage';
+
+export type PadPlatformAuthSummary = Record<PlatformId, {
+  loggedIn: boolean;
+  danmakuReady: boolean;
+  revision: number;
+}>;
+
+export interface PadChannelItem {
+  id: string;
+  platform: PlatformId;
+  roomId: string;
+  name: string;
+  group: string;
+  pinned: boolean;
+  liveStatus: LiveStatusState;
+  liveTitle?: string;
+}
+
+export type PadSlotPlayRef =
+  | { kind: 'channel'; channelId: string }
+  | { kind: 'room'; platform: PlatformId; roomId: string; roomRef?: string };
+
+export interface ChannelMetaEnrichment {
+  channelId: string;
+  expectedPlatform: PlatformId;
+  expectedRoomId: string;
+  expectedUrl?: string;
+  expectedTargetVersion?: number;
+  anchorName?: string;
+  category?: string;
+  liveTitle?: string;
+  hostId?: string;
+  nextRoomId?: string;
+  nextUrl?: string;
+}
+
+export type ChannelLibraryOperation = { opId?: string } & (
+  | { type: 'add-channel'; channel: Channel; customGroupToEnsure?: string }
+  | { type: 'rename-channel'; channelId: string; name: string; group?: string }
+  | { type: 'set-pinned'; channelId: string; pinned: boolean }
+  | { type: 'delete-channel'; channelId: string }
+  | { type: 'move-channel'; channelId: string; targetChannelId: string; position: 'before' | 'after' }
+  | ({ type: 'enrich-channel-meta' } & ChannelMetaEnrichment)
+  | { type: 'enrich-channels-meta-batch'; entries: ChannelMetaEnrichment[] }
+  | { type: 'import-channels'; channels: Channel[]; customGroups?: string[]; hiddenDefaultGroups?: string[] }
+  | { type: 'create-group'; name: string }
+  | { type: 'rename-group'; oldName: string; newName: string }
+  | { type: 'delete-group'; name: string }
+  | { type: 'restore-default-groups' }
+);
+
+export interface LibrarySyncSnapshot {
+  libraryRevision: number;
+  revision: number;
+  channels: Channel[];
+  customGroups: string[];
+  hiddenDefaultGroups: string[];
+  clearedChannelIds?: string[];
+  renamedChannelId?: string;
+}
+
+export interface LibraryOperationResult {
+  ok: boolean;
+  snapshot: LibrarySyncSnapshot;
+  channel?: Channel;
+  persisted?: boolean;
+  importCounts?: { added: number; skipped: number };
+  error?: string;
+}
+
+export interface LiveStatusSyncPacket {
+  statusSeq: number;
+  statuses: Record<string, LiveRoomStatus>;
+}
+
 export interface LiveStatusCheckItem {
   id: string;
   platform: PlatformId;
   roomId: string;
   roomUrl?: string;
+}
+
+export interface PlayerLiveStatusObservation {
+  targetVersion: number;
+  requestSeq: number;
+}
+
+export interface PlayerLiveStatusReport {
+  observation: PlayerLiveStatusObservation;
+  channelId: string;
+  platform: PlatformId;
+  roomId: string;
+  expectedUrl: string;
+  status: 'live' | 'offline';
+  title?: string;
+  anchorName?: string;
+  hostId?: string;
+  category?: string;
 }
 
 export interface LiveRoomStatus {
@@ -551,7 +661,7 @@ export interface CastNetworkInterfaceInfo {
   address: string;
 }
 
-export type CastDeviceRole = 'tv' | 'remote';
+export type CastDeviceRole = 'tv' | 'remote' | 'pad';
 
 export interface CastPairingRequest {
   requestId: string;
@@ -564,6 +674,7 @@ export interface CastPairingRequest {
 }
 
 export interface CastPairedDevice {
+  activeSlotCount?: number;
   deviceId: string;
   role: CastDeviceRole;
   deviceHint: string;
@@ -613,6 +724,30 @@ export interface CastStreamDescriptor {
   danmakuSupported: boolean;
 }
 
+export type PadSnapshot = Pick<CastStreamDescriptor,
+  'slotIndex' | 'status' | 'error' | 'platform' | 'roomId' | 'title' | 'container' | 'codec' |
+  'loaderType' | 'flvProxyUrl' | 'flvFallbackProxyUrl' | 'flvFallbackQualityId' | 'hlsProxyUrl' |
+  'qualities' | 'lines' | 'danmakuSupported'
+> & {
+  mediaEpoch: number;
+  playRef?: PadSlotPlayRef;
+  channelId?: string;
+  danmakuEnabled: boolean;
+  playbackIntent: 'active' | 'suspended';
+  danmakuLeaseGeneration?: number;
+  danmakuDeliveryRoomKey?: string;
+};
+
+export type PadDanmakuEventFrame = {
+  slotIndex: number;
+  leaseGeneration: number;
+  deliveryRoomKey: string;
+} & (
+  | { type: 'PAD_DANMAKU_BATCH'; platform: PlatformId; roomId: string; batch: DanmakuMessage[] }
+  | { type: 'PAD_DANMAKU_STATUS'; status: DanmakuStatusEvent }
+  | { type: 'PAD_SUPERCHAT_EVENT'; event: SuperChatEvent }
+);
+
 export interface CastTvSettingsSnapshot {
   muted: boolean;
   volume: number;
@@ -660,6 +795,9 @@ export interface CastServerStatus {
   tvUrl: string | null;
   remotePairingUrl: string | null;
   remoteBootstrapExpiresAt: number | null;
+  padUrl: string | null;
+  padPairingUrl: string | null;
+  padBootstrapExpiresAt: number | null;
   interfaces: CastNetworkInterfaceInfo[];
   targetSlotIndex: number;
   localSuspendOnPlaying: boolean;
@@ -695,8 +833,14 @@ export interface LiveHubAPI {
   onToggleSidebarShortcut: (listener: () => void) => () => void;
   recoverPendingRecordings: () => Promise<PendingRecording[]>;
   getRecordDirUsage: () => Promise<RecordDirUsage>;
-  loadState: () => Promise<PersistedState>;
+  loadState: () => Promise<PersistedState | null>;
+  onStateReadOnlyRecovery: (callback: (readOnly: boolean) => void) => () => void;
   saveState: (state: PersistedState) => Promise<number | void>;
+  onStatePersistenceStatus: (callback: (failed: boolean) => void) => () => void;
+  applyLibraryOperation: (op: ChannelLibraryOperation) => Promise<LibraryOperationResult>;
+  onLibrarySync: (callback: (snapshot: LibrarySyncSnapshot) => void) => () => void;
+  onLiveStatusesSync: (callback: (packet: LiveStatusSyncPacket) => void) => () => void;
+  refreshPadPairingQr: () => Promise<CastServerStatus>;
   loadWatchStats: () => Promise<WatchStatsLoadResult>;
   saveWatchStats: (
     stats: WatchStatsStore,
@@ -728,6 +872,7 @@ export interface LiveHubAPI {
   registerFreeWebContents: (webContentsId: number) => Promise<void>;
   resolveLiveInput: (rawInput: string, fallbackPlatform?: ChannelPlatform) => Promise<ResolvedLiveInput>;
   resolveStream: (req: DirectStreamRequest) => Promise<DirectStreamResult>;
+  reportPlayerLiveStatus: (report: PlayerLiveStatusReport) => Promise<void>;
   checkLiveStatuses: (
     items: LiveStatusCheckItem[]
   ) => Promise<Record<string, LiveRoomStatus>>;

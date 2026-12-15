@@ -15,7 +15,7 @@ const MAX_MANIFEST_LINES = 8_000;
 const MAX_URIS_PER_MANIFEST = 400;
 const MAX_REWRITTEN_MANIFEST_BYTES = 2 * 1024 * 1024;
 const MAX_CHILD_TICKETS_PER_ROOT = 1024;
-const MAX_CONCURRENT_UPSTREAMS_PER_RECEIVER = 8;
+const MAX_CONCURRENT_UPSTREAMS_PER_RECEIVER = 12;
 const ROOT_TICKET_TTL_MS = 2 * 60 * 60 * 1000; // 2h, refreshed while active
 const CHILD_TICKET_TTL_MS = 6 * 60 * 1000; // 6m sliding window for HLS segments & retries
 const DNS_CACHE_TTL_MS = 20_000;
@@ -78,7 +78,7 @@ export interface CastStreamProxyOptions {
   maxChildTicketsPerRoot?: number;
   maxUrisPerManifest?: number;
   manifestReadTimeoutMs?: number;
-  lookupAllFn?: (hostname: string) => Promise<Array<{ address: string; family: number }>>;
+  lookupAllFn?: LookupAll;
   tlsCa?: string | Buffer | Array<string | Buffer>;
   nowFn?: () => number;
 }
@@ -213,6 +213,23 @@ export function isPublicUnicastIp(rawIp: string): boolean {
   return false;
 }
 
+export type LookupAll = (hostname: string) => Promise<Array<{ address: string; family: number }>>;
+
+export function validatePublicDnsRecords(
+  hostname: string, records: Awaited<ReturnType<LookupAll>>, allowLoopbackForTest = false
+): { address: string; family: 4 | 6 } {
+  if (!records || records.length === 0) {
+    throw new Error(`DNS lookup returned no addresses for ${hostname}`);
+  }
+  for (const { address } of records) {
+    if (!isPublicUnicastIp(address) && !(allowLoopbackForTest && isLoopbackIp(address))) {
+      throw new Error(`Blocked private/loopback DNS resolution (${address}) for ${hostname}`);
+    }
+  }
+  const primary = records.find((record) => record.family === 4) ?? records[0];
+  return { address: primary.address, family: primary.family === 6 ? 6 : 4 };
+}
+
 function validateUrlSyntax(rawUrl: string, allowLoopbackForTest: boolean): URL {
   let parsed: URL;
   try {
@@ -263,7 +280,7 @@ export class CastStreamProxy {
   private readonly maxChildTicketsPerRoot: number;
   private readonly maxUrisPerManifest: number;
   private readonly manifestReadTimeoutMs: number;
-  private readonly lookupAllFn: (hostname: string) => Promise<Array<{ address: string; family: number }>>;
+  private readonly lookupAllFn: LookupAll;
   private readonly tlsCa?: string | Buffer | Array<string | Buffer>;
   private readonly nowFn: () => number;
   private tickets = new Map<string, InternalTicket>();
@@ -288,7 +305,10 @@ export class CastStreamProxy {
   }
 
   public registerRootTicket(input: RegisterRootTicketInput): string {
-    // Synchronously validate URL syntax before issuing any ticket
+    return this.registerRootTicketWithId(input).proxyUrl;
+  }
+
+  public registerRootTicketWithId(input: RegisterRootTicketInput): { ticketId: string; proxyUrl: string } {
     validateUrlSyntax(input.targetUrl, this.allowLoopbackForTest);
     this.pruneExpiredTickets();
 
@@ -312,7 +332,11 @@ export class CastStreamProxy {
       activeAborters: new Set(),
     };
     this.tickets.set(ticketId, root);
-    return this.buildMediaPath(ticketId, input.kind);
+    return { ticketId, proxyUrl: this.buildMediaPath(ticketId, input.kind) };
+  }
+
+  public revokeRootTickets(ticketIds: ReadonlyArray<string>): void {
+    for (const id of ticketIds) this.revokeRootTicket(id);
   }
 
   public buildMediaPath(ticketId: string, kind: ProxyTicketKind): string {
@@ -332,7 +356,7 @@ export class CastStreamProxy {
 
   public revokeRootTicket(rootTicketId: string): void {
     const root = this.tickets.get(rootTicketId);
-    if (!root) return;
+    if (!root || root.rootTicketId !== rootTicketId) return;
     root.revoked = true;
     this.tickets.delete(rootTicketId);
 
@@ -383,6 +407,7 @@ export class CastStreamProxy {
     for (const ticket of Array.from(this.tickets.values())) {
       if (ticket.expiresAt <= now) {
         if (ticket.ticketId === ticket.rootTicketId) {
+          if (ticket.activeAborters?.size) continue;
           this.revokeRootTicket(ticket.ticketId);
         } else {
           const root = this.tickets.get(ticket.rootTicketId);
@@ -488,27 +513,17 @@ export class CastStreamProxy {
     }
 
     const records = await this.lookupAllFn(lowerHost);
-    if (!records || records.length === 0) {
-      throw new Error(`DNS lookup returned no addresses for ${lowerHost}`);
-    }
-    for (const rec of records) {
-      if (!isAllowedIp(rec.address)) {
-        throw new Error(`Blocked private/loopback DNS resolution (${rec.address}) for ${lowerHost}`);
-      }
-    }
-
-    const primary = records.find((r) => r.family === 4) ?? records[0];
-    const family: 4 | 6 = primary.family === 6 ? 6 : 4;
+    const primary = validatePublicDnsRecords(lowerHost, records, this.allowLoopbackForTest);
     if (this.dnsCache.size > 256) {
       const oldest = this.dnsCache.keys().next().value;
       if (oldest) this.dnsCache.delete(oldest);
     }
     this.dnsCache.set(lowerHost, {
       address: primary.address,
-      family,
+      family: primary.family,
       expiresAt: now + DNS_CACHE_TTL_MS,
     });
-    return { parsedUrl: parsed, address: primary.address, family };
+    return { parsedUrl: parsed, address: primary.address, family: primary.family };
   }
 
   private async openUpstreamWithRedirects(
@@ -809,8 +824,13 @@ export class CastStreamProxy {
   public async handleMediaRequest(
     req: http.IncomingMessage,
     res: http.ServerResponse,
-    authenticatedReceiverId: string
+    authorizedReceiverId: string | ReadonlySet<string>
   ): Promise<void> {
+    if (typeof authorizedReceiverId === 'string' ? !authorizedReceiverId : !authorizedReceiverId.size) {
+      res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end('Unauthorized receiver');
+      return;
+    }
     const method = req.method === 'HEAD' ? 'HEAD' : req.method === 'GET' ? 'GET' : null;
     if (!method) {
       res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -842,7 +862,11 @@ export class CastStreamProxy {
       return;
     }
 
-    if (ticket.receiverId !== authenticatedReceiverId) {
+    const authenticatedReceiverId = ticket.receiverId;
+    const matches = typeof authorizedReceiverId === 'string'
+      ? authorizedReceiverId === authenticatedReceiverId
+      : authorizedReceiverId.has(authenticatedReceiverId);
+    if (!matches || root.receiverId !== authenticatedReceiverId) {
       res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
       res.end('Ticket bound to a different receiver');
       return;
@@ -1156,7 +1180,7 @@ export async function probeVerifiedPublicUrl(
     timeoutMs?: number;
     signal?: AbortSignal;
     allowLoopbackForTest?: boolean;
-    lookupAllFn?: (hostname: string) => Promise<Array<{ address: string; family: number }>>;
+    lookupAllFn?: LookupAll;
   } = {}
 ): Promise<{
   ok: boolean;

@@ -67,14 +67,14 @@
 }
 
 .dm-style-label {
-  font-size: 11.5px;
-  font-weight: 600;
+  font-size: var(--text-caption);
+  font-weight: 500;
   color: var(--text-2);
 }
 
 .dm-style-val {
-  font-size: 11.5px;
-  font-weight: 600;
+  font-size: var(--text-caption);
+  font-weight: 500;
   color: var(--text-1);
   font-variant-numeric: tabular-nums;
 }
@@ -95,7 +95,7 @@
 .dm-area-btn {
   height: 26px;
   border-radius: 6px;
-  font-size: 11.5px;
+  font-size: var(--text-caption);
   font-weight: 500;
   color: var(--text-2);
   transition:
@@ -109,7 +109,6 @@
 
 .dm-area-btn.active {
   color: var(--text-1);
-  font-weight: 600;
   background: var(--bg-surface);
   box-shadow:
     0 1px 2px rgba(17, 17, 26, 0.1),
@@ -130,7 +129,7 @@ html[data-theme='dark'] .dm-area-btn.active,
 .dm-kw-input {
   height: 28px !important;
   padding: 0 9px !important;
-  font-size: 11.5px !important;
+  font-size: var(--text-caption) !important;
 }
 
 .dm-kw-add-btn {
@@ -252,8 +251,8 @@ html[data-theme='dark'] .dm-area-btn.active,
 }
 
 .modal-title {
-  font-size: 15px;
-  font-weight: 700;
+  font-size: var(--text-heading);
+  font-weight: 600;
   letter-spacing: -0.01em;
   color: var(--text-1);
 }
@@ -274,7 +273,7 @@ html[data-theme='dark'] .dm-area-btn.active,
   justify-content: center;
   gap: 6px;
   border-radius: 7px;
-  font-size: 12px;
+  font-size: var(--text-body);
   font-weight: 500;
   color: var(--text-2);
   transition:
@@ -379,7 +378,7 @@ html[data-theme='dark'] .modal-tab-btn.active {
   border-radius: var(--r-md);
   background: var(--bg-surface-2);
   border: 1px solid var(--border);
-  font-size: 11.5px;
+  font-size: var(--text-caption);
   line-height: 1.7;
   color: var(--text-2);
   user-select: text;
@@ -606,7 +605,7 @@ html[data-theme='dark'] .modal-tab-btn.active {
 }
 
 .update-publish-date {
-  font-size: 11.5px;
+  font-size: var(--text-caption);
   color: var(--text-3);
 }
 
@@ -620,7 +619,7 @@ html[data-theme='dark'] .modal-tab-btn.active {
   border-radius: var(--r-md);
   background: var(--bg-surface-2);
   border: 1px solid var(--border);
-  font-size: 12.5px;
+  font-size: var(--text-body);
   line-height: 1.65;
   color: var(--text-1);
   user-select: text;
@@ -630,14 +629,14 @@ html[data-theme='dark'] .modal-tab-btn.active {
   padding: 12px 14px;
   border-radius: var(--r-md);
   background: var(--bg-surface-2);
-  font-size: 12.5px;
+  font-size: var(--text-body);
   color: var(--text-2);
 }
 
 .update-notes-heading {
   margin-top: 8px;
-  font-size: 13px;
-  font-weight: 700;
+  font-size: var(--text-title);
+  font-weight: 600;
   color: var(--text-1);
 }
 
@@ -761,7 +760,7 @@ html[data-theme='dark'] .update-channel-btn.active {
 }
 
 .update-channel-hint {
-  font-size: 11.5px;
+  font-size: var(--text-caption);
   color: var(--text-3);
 }
 
@@ -878,14 +877,14 @@ html[data-theme='dark'] .update-channel-btn.active {
 }
 
 .confirm-title {
-  font-size: 15px;
-  font-weight: 700;
+  font-size: var(--text-heading);
+  font-weight: 600;
   color: var(--text-1);
   word-break: break-all;
 }
 
 .confirm-desc {
-  font-size: 12.5px;
+  font-size: var(--text-body);
   line-height: 1.6;
   color: var(--text-2);
 }
@@ -906,7 +905,7 @@ html[data-theme='dark'] .update-channel-btn.active {
   height: 36px;
   border-radius: var(--r-md);
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
   border: 1px solid transparent;
   outline: none;
   transition:

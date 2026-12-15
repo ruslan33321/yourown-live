@@ -1,0 +1,9 @@
+/* Use one family for Chinese, Latin and digits wherever the platform provides it. */
+:root {
+  --font-sans: 'MiSans', 'PingFang SC', 'HarmonyOS Sans SC', 'Noto Sans SC', 'Noto Sans CJK SC',
+    'Microsoft YaHei UI', 'Microsoft YaHei', system-ui, sans-serif;
+  --text-caption: 12px;
+  --text-body: 13px;
+  --text-title: 14px;
+  --text-heading: 16px;
+}

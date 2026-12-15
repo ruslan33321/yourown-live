@@ -26,7 +26,7 @@
 }
 
 .modal-card.cast-modal-card {
-  width: min(760px, 100%);
+  width: min(1100px, 100%);
   max-height: min(88vh, 780px);
   overflow-y: auto;
   gap: 14px;
@@ -51,8 +51,8 @@
 
 .cast-header-text h2 {
   margin: 0;
-  font-size: 15.5px;
-  font-weight: 700;
+  font-size: var(--text-heading);
+  font-weight: 600;
   color: var(--text-1);
   display: flex;
   align-items: center;
@@ -61,7 +61,7 @@
 
 .cast-header-text p {
   margin: 2px 0 0;
-  font-size: 12px;
+  font-size: var(--text-body);
   color: var(--text-2);
 }
 
@@ -152,7 +152,7 @@
 }
 
 .cast-pending-meta span {
-  font-size: 11.5px;
+  font-size: var(--text-caption);
   color: var(--text-2);
 }
 
@@ -185,13 +185,13 @@
 
 .cast-master-toggle-text strong {
   display: block;
-  font-size: 13.5px;
-  font-weight: 700;
+  font-size: var(--text-title);
+  font-weight: 600;
   color: var(--text-1);
 }
 
 .cast-master-toggle-text span {
-  font-size: 11.5px;
+  font-size: var(--text-caption);
   color: var(--text-2);
 }
 
@@ -243,16 +243,25 @@
   outline: none;
 }
 
-/* Dual cards: TV receiver + Mobile remote */
-.cast-dual-grid {
+.cast-triple-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
 }
 
-@media (max-width: 680px) {
-  .cast-dual-grid {
-    grid-template-columns: 1fr;
+.cast-qr-guide p {
+  margin: 0 0 6px;
+}
+
+@media (max-width: 960px) {
+  .cast-triple-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .cast-triple-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -277,8 +286,8 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  font-size: 13.5px;
-  font-weight: 700;
+  font-size: var(--text-title);
+  font-weight: 600;
   color: var(--text-1);
 }
 
@@ -324,7 +333,7 @@
   display: flex;
   flex-direction: column;
   gap: 3px;
-  font-size: 11.5px;
+  font-size: var(--text-caption);
   line-height: 1.45;
   color: var(--text-2);
 }
@@ -360,7 +369,7 @@
 
 .cast-field-label {
   font-size: 11.5px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--text-2);
 }
 
@@ -432,7 +441,7 @@ html[data-theme='dark'] .cast-seg-btn.active {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--text-1);
 }
 
@@ -447,7 +456,7 @@ html[data-theme='dark'] .cast-seg-btn.active {
 .cast-empty-device {
   padding: 8px 10px;
   border-radius: var(--r-sm);
-  font-size: 11.5px;
+  font-size: var(--text-caption);
   color: var(--text-3);
   background: var(--bg-surface);
   border: 1px dashed var(--border-strong);
@@ -475,13 +484,13 @@ html[data-theme='dark'] .cast-seg-btn.active {
 
 .cast-pref-text strong {
   display: block;
-  font-size: 12.5px;
+  font-size: var(--text-body);
   font-weight: 600;
   color: var(--text-1);
 }
 
 .cast-pref-text span {
-  font-size: 11.5px;
+  font-size: var(--text-caption);
   color: var(--text-2);
 }
 
@@ -493,7 +502,7 @@ html[data-theme='dark'] .cast-seg-btn.active {
   gap: 10px;
   padding-top: 10px;
   border-top: 1px solid var(--divider);
-  font-size: 11.5px;
+  font-size: var(--text-caption);
   line-height: 1.5;
   color: var(--text-2);
 }
@@ -578,7 +587,7 @@ html[data-theme='dark'] .cast-seg-btn.active {
 }
 
 .cast-floating-pairing-text span {
-  font-size: 11.5px;
+  font-size: var(--text-caption);
   color: var(--text-2);
 }
 

@@ -87,8 +87,6 @@
   --dur-slow: 0.32s;
 
   /* Type */
-  --font-sans: 'Segoe UI Variable Text', 'Segoe UI', -apple-system, BlinkMacSystemFont, 'PingFang SC',
-    'HarmonyOS Sans SC', 'MiSans', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
   --font-mono: 'Cascadia Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
   /* ---- Legacy aliases (older markup / inline styles still reference these) ---- */

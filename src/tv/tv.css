@@ -48,7 +48,7 @@ body,
   align-items: center;
   gap: 10px;
   font-size: 22px;
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: -0.01em;
   color: #ffffff;
 }
@@ -124,7 +124,7 @@ body,
 
 .tv-standby-title {
   font-size: 26px;
-  font-weight: 700;
+  font-weight: 600;
   color: #f4f4f8;
 }
 
@@ -132,7 +132,7 @@ body,
   padding: 3px 10px;
   border-radius: 999px;
   font-size: 12.5px;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .tv-conn-chip.ok {
@@ -191,14 +191,14 @@ body,
   padding: 4px 10px;
   border-radius: 8px;
   font-size: 14px;
-  font-weight: 700;
+  font-weight: 500;
   color: #fff;
   flex-shrink: 0;
 }
 
 .tv-osd-anchor {
   font-size: 20px;
-  font-weight: 700;
+  font-weight: 600;
   color: #fff;
   white-space: nowrap;
 }
@@ -226,7 +226,7 @@ body,
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.1);
   font-size: 13.5px;
-  font-weight: 600;
+  font-weight: 500;
   color: #eaeaf0;
 }
 
