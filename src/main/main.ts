@@ -1518,9 +1518,9 @@ function toggleBossMode(): boolean {
 /**
  * Registers the global shortcut that toggles the channel sidebar.
  *
- * Unlike the boss key this must NOT call `globalShortcut.unregisterAll()`: the
- * boss key owns its own registration, and wiping every accelerator here would
- * silently disable it.
+ * Each hotkey owns its own registration: neither this nor the boss key may
+ * call `globalShortcut.unregisterAll()`, which would silently disable the
+ * other one (and neither is re-registered until the next launch).
  */
 function registerSidebarShortcut(shortcut: string): { ok: boolean; error?: string } {
   try {
@@ -1553,10 +1553,21 @@ function registerSidebarShortcut(shortcut: string): { ok: boolean; error?: strin
 }
 
 function registerBossShortcut(shortcut: string): { ok: boolean; error?: string } {
+  // Claim the new accelerator before releasing the old one. Two reasons:
+  // `globalShortcut.unregisterAll()` used to sit here, and since this function
+  // runs again whenever the boss key is changed at runtime, it silently took
+  // the sidebar toggle (Alt+S) with it — nothing re-registers that one until
+  // the next launch. And registering first means a rejected or conflicting
+  // accelerator leaves the previous key working instead of leaving us with none.
+  const previous = currentBossShortcut;
+  const trimmed = shortcut.trim();
   try {
-    globalShortcut.unregisterAll();
-    const trimmed = shortcut.trim();
+    if (trimmed === previous) {
+      updateTrayMenu();
+      return { ok: true };
+    }
     if (!trimmed) {
+      if (previous) globalShortcut.unregister(previous);
       currentBossShortcut = '';
       updateTrayMenu();
       return { ok: true };
@@ -1565,14 +1576,10 @@ function registerBossShortcut(shortcut: string): { ok: boolean; error?: string }
       toggleBossMode();
     });
     if (!success) {
-      if (currentBossShortcut && currentBossShortcut !== trimmed) {
-        globalShortcut.register(currentBossShortcut, () => {
-          toggleBossMode();
-        });
-      }
       const label = formatBossKeyShortcut(trimmed, process.platform);
       return { ok: false, error: `快捷键 ${label} 注册失败，可能被其他软件占用` };
     }
+    if (previous) globalShortcut.unregister(previous);
     currentBossShortcut = trimmed;
     updateTrayMenu();
     return { ok: true };
