@@ -632,6 +632,8 @@ test('P1-1 回归：分屏放大后进入小窗并切换目标槽位，不产生
     {
       react: stubReact,
       './LivePane': { LivePane: LivePaneStub },
+      // 浮钮自身有真实几何/拖拽逻辑（见 tests/sidebar-dot.test.cjs），这里只关心分屏状态。
+      './SidebarToggleDot': { SidebarToggleDot: () => null },
     }
   );
   const settings = makeSettings({ layout: '1x2' });
@@ -641,6 +643,7 @@ test('P1-1 回归：分屏放大后进入小窗并切换目标槽位，不产生
     stageDockOrder: [],
     onPromoteStageMain: noop,
     bossHidden: false,
+    onToggleSidebar: noop,
     authStatus: { huya: { loggedIn: true } },
     reloadEpochs: { huya: 0, douyu: 0, bilibili: 0, douyin: 0, xiaohongshu: 0 },
     slotReloadTicks: [0, 0, 0, 0],

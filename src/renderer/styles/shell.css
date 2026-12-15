@@ -494,71 +494,70 @@ html[data-theme='dark'] .layout-pill.active {
 }
 
 /*
- * Bottom-left hotzone that brings a collapsed sidebar back.
+ * Sidebar toggle: a single draggable dot, not a hotzone.
  *
- * The wrapper owns the pointer target and is invisible; the button inside is
- * revealed when the pointer enters that corner region. Nothing is painted over
- * the video until the user reaches for it.
- */
-/*
- * Anchored to the video area, not the window.
+ * The previous version used a 132×96 transparent wrapper as the pointer target,
+ * which silently ate every click in the bottom-left of the picture — that is
+ * exactly where web players put their progress bar and volume control. Now only
+ * the dot itself receives pointer events, and it can be dragged clear of them.
  *
- * .app-shell has no padding, but .workspace does (0 8px 8px) and it sits below
- * the topbar. Offsetting by the same 8px keeps the button inside the picture;
- * anchoring at bottom:0 previously pushed it onto the window frame, and an
- * 8px bottom offset still let it hang 4px past the pane's bottom edge.
+ * Position/size come from `useSidebarDot` (inline left/top/width/height), so this
+ * rule owns appearance only.
  */
-.sidebar-hotzone-region {
+.sidebar-dot {
   position: absolute;
-  /* Clears the open sidebar (--sidebar-w) plus the workspace padding. */
-  left: calc(var(--sidebar-w) + 16px);
-  bottom: 16px;
-  width: 132px;
-  height: 96px;
   z-index: 60;
-  transition: left var(--dur-slow) var(--spring);
-}
-
-/* Collapsed: nothing occupies the left edge, so the toggle moves there. */
-.sidebar-hotzone-region.is-collapsed {
-  left: 16px;
-}
-
-.sidebar-hotzone {
-  position: absolute;
-  left: 0;
-  bottom: 0;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 12px;
-  border-radius: 9px;
-  font-size: 11.5px;
-  font-weight: 500;
-  white-space: nowrap;
+  justify-content: center;
+  padding: 0;
+  border-radius: 50%;
   color: var(--hud-text, #e8e8ee);
-  background: rgba(24, 24, 28, 0.74);
+  background: rgba(24, 24, 28, 0.62);
   border: 1px solid var(--hud-border, rgba(255, 255, 255, 0.16));
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
-  opacity: 0;
-  transform: translateY(4px);
-  pointer-events: none;
+  /* Quiet by default so it never competes with the picture; wakes on approach. */
+  opacity: 0.42;
+  cursor: grab;
+  touch-action: none;
   transition:
-    opacity 140ms ease,
-    transform 140ms ease;
+    opacity 160ms ease,
+    background-color 160ms ease;
 }
 
-.sidebar-hotzone-region:hover .sidebar-hotzone,
-.sidebar-hotzone-region:focus-within .sidebar-hotzone {
+.sidebar-dot:hover,
+.sidebar-dot:focus-visible {
   opacity: 1;
-  transform: translateY(0);
-  pointer-events: auto;
+  background: rgba(24, 24, 28, 0.84);
+}
+
+.sidebar-dot:active {
+  cursor: grabbing;
+  opacity: 1;
+}
+
+.sidebar-dot:focus-visible {
+  outline: 2px solid var(--hud-border, rgba(255, 255, 255, 0.6));
+  outline-offset: 2px;
+}
+
+/*
+  拖拽期间的透明遮罩，盖住整个视频区（含 <webview>）。
+  必要性：指针移到 webview 上方时事件进的是访客进程，宿主页面收不到 pointermove，
+  浮钮会卡住不跟手。遮罩只在拖拽时渲染，松手即撤，平时不占任何点击区域。
+*/
+.sidebar-drag-shield {
+  position: absolute;
+  inset: 0;
+  z-index: 59;
+  background: transparent;
+  cursor: grabbing;
+  touch-action: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .sidebar-hotzone {
+  .sidebar-dot {
     transition: none;
   }
 }

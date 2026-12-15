@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { PanelLeftClose, PanelLeftOpen, ShieldCheck, Tv } from 'lucide-react';
+import { ShieldCheck, Tv } from 'lucide-react';
 import { applyCastRemoteCommandToSettings, enrichLibraryChannel, mergeCastRemoteSettings, reconcileLibraryPanes } from '../shared/cast-command';
 import { ensurePaneUids, swapPaneSlots } from '../shared/pane-identity';
 import { PaneNavigation, pickChannelOpenSlot } from '../shared/pane-navigation';
@@ -1965,28 +1965,9 @@ export function App() {
       )}
 
       {/*
-        Sidebar toggle pinned to the bottom-left of the video area.
-        Hidden until hovered so it never competes with the picture. When the
-        sidebar is open it sits to its right; when collapsed nothing is in the
-        way, so it moves to the window edge.
+        Sidebar toggle lives inside the video area (SplitGrid renders it) so it
+        can be dragged anywhere over the picture and remembers where it was put.
       */}
-      <div
-        className={`sidebar-hotzone-region ${settings.sidebarCollapsed ? 'is-collapsed' : ''}`}
-      >
-        <button
-          type="button"
-          className="sidebar-hotzone"
-          onClick={() =>
-            setSettings((prev) => ({ ...prev, sidebarCollapsed: !prev.sidebarCollapsed }))
-          }
-          title={settings.sidebarCollapsed ? '展开主播管理栏' : '收起主播管理栏'}
-          aria-label={settings.sidebarCollapsed ? '展开主播管理栏' : '收起主播管理栏'}
-          aria-expanded={!settings.sidebarCollapsed}
-        >
-          {settings.sidebarCollapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
-          <span>{settings.sidebarCollapsed ? '主播栏' : '收起'}</span>
-        </button>
-      </div>
 
       <TopBar
         settings={settings}
@@ -2140,6 +2121,9 @@ export function App() {
           stageDockOrder={stageDockOrder}
           onPromoteStageMain={handlePromoteStageMain}
           bossHidden={bossHidden}
+          onToggleSidebar={() =>
+            setSettings((prev) => ({ ...prev, sidebarCollapsed: !prev.sidebarCollapsed }))
+          }
           authStatus={authStatus}
           reloadEpochs={reloadEpochs}
           slotReloadTicks={slotReloadTicks}

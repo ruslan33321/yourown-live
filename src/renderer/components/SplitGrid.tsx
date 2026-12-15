@@ -25,6 +25,7 @@ import type {
 import { LivePane, type BookmarkFromPane, type PaneRoomBinding } from './LivePane';
 import type { MiniSwitchablePaneItem } from './MiniWindowControls';
 import type { RoomPlaybackDelayUpdate } from '../../shared/room-playback-delay';
+import { SidebarToggleDot } from './SidebarToggleDot';
 
 interface SplitGridProps {
   settings: AppSettings;
@@ -32,6 +33,7 @@ interface SplitGridProps {
   stageDockOrder: ReadonlyArray<number>;
   onPromoteStageMain: (slotIndex: number) => void;
   bossHidden: boolean;
+  onToggleSidebar: () => void;
   authStatus: AuthStatusMap;
   reloadEpochs: Record<PlatformId, number>;
   slotReloadTicks: number[];
@@ -127,6 +129,7 @@ export function SplitGrid({
   stageDockOrder,
   onPromoteStageMain,
   bossHidden,
+  onToggleSidebar,
   authStatus,
   reloadEpochs,
   slotReloadTicks,
@@ -583,6 +586,14 @@ export function SplitGrid({
             }}
           />
         )}
+
+        {/* 放在 .split-grid 里：它就是定位容器，坐标与可拖范围才和量到的尺寸一致。 */}
+        <SidebarToggleDot
+          gridRef={gridRef}
+          collapsed={Boolean(settings.sidebarCollapsed)}
+          hidden={bossHidden || miniSlotIndex !== null || fullscreenSlotIndex !== null}
+          onToggle={onToggleSidebar}
+        />
       </div>
 
       {showColHandle && (

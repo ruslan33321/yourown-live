@@ -421,38 +421,23 @@ test('recording directory can be chosen from settings', () => {
   assert.ok(main.includes('showOpenDialog'), 'picker must use the native dialog');
 });
 
-test('a bottom-left hotzone expands the collapsed sidebar', () => {
-  const css = require('node:fs').readFileSync('src/renderer/styles/shell.css', 'utf8');
-  assert.ok(css.includes('.sidebar-hotzone-region'), 'missing hotzone hit area');
-  // Hidden by default, revealed when the pointer enters the corner region.
-  assert.ok(/.sidebar-hotzone\s*\{[^}]*opacity:\s*0/.test(css), 'hotzone should start hidden');
-  // The hover rule may be part of a selector list (with :focus-within).
-  assert.ok(
-    /\.sidebar-hotzone-region:hover \.sidebar-hotzone[^{]*\{[^}]*opacity:\s*1/.test(css),
-    'hotzone should fade in when hovering its region'
-  );
-  // While hidden it must not swallow clicks meant for the video.
-  assert.ok(
-    /\.sidebar-hotzone\s*\{[^}]*pointer-events:\s*none/.test(css),
-    'hidden hotzone must not capture pointer events'
-  );
-
+test('sidebar toggle is rendered from the video area, not a window-level hotzone', () => {
+  // 视觉与几何部分见 tests/sidebar-dot.test.cjs；这里只钉"由谁渲染"这条连线。
   const app = require('node:fs').readFileSync('src/renderer/App.tsx', 'utf8');
-  assert.ok(app.includes('sidebar-hotzone-region'), 'App must render the hotzone');
-  // Rendered in BOTH states: collapsing is also done from this corner, so the
-  // control must not disappear exactly when the user wants to re-open.
-  assert.ok(
-    !/\{settings\.sidebarCollapsed && \(\s*<div className="sidebar-hotzone-region"/.test(app),
-    'hotzone must not be gated on the collapsed state'
+  assert.ok(!app.includes('sidebar-hotzone-region'), 'App 不应再渲染旧热区');
+  const toggleProps = (app.match(/onToggleSidebar=/g) || []).length;
+  assert.ok(toggleProps >= 2, 'TopBar 与 SplitGrid 都要拿到切换回调');
+
+  const splitGrid = require('node:fs').readFileSync(
+    'src/renderer/components/SplitGrid.tsx',
+    'utf8'
   );
+  assert.match(splitGrid, /<SidebarToggleDot/);
+  assert.match(splitGrid, /collapsed=\{Boolean\(settings\.sidebarCollapsed\)\}/);
+  // 侧栏收起时浮钮也必须还在，否则用户没有入口再展开
   assert.ok(
-    /sidebarCollapsed \? <PanelLeftOpen/.test(app),
-    'icon should reflect the current state'
-  );
-  // Open sidebar would sit on top of the button without this offset.
-  assert.ok(
-    /left: calc\(var\(--sidebar-w\) \+ 16px\)/.test(css),
-    'hotzone must clear the sidebar when it is open'
+    !/settings\.sidebarCollapsed && \(\s*<SidebarToggleDot/.test(splitGrid),
+    '浮钮不能只在侧栏展开时渲染'
   );
 });
 
