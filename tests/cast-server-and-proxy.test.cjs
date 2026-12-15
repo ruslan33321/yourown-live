@@ -14,6 +14,7 @@ const {
   CastStreamProxy,
   isLoopbackIp,
   isPublicUnicastIp,
+  validatePublicDnsRecords,
 } = require('../dist-electron/main/cast-stream-proxy.js');
 const { CastServer } = require('../dist-electron/main/cast-server.js');
 const { DanmakuManager } = require('../dist-electron/main/danmaku-manager.js');
@@ -1601,5 +1602,74 @@ test('CastServer E2E: HttpOnly cookie auth, wsTicket, static allowlist, Huya HEV
     watchStatsTracker.dispose();
     await castServer.shutdown();
     await closeServer(mockMedia);
+  }
+});
+
+test('validatePublicDnsRecords allows RFC 2544 TUN Fake-IP DNS while blocking IP literals, local TUN gateways, and mixed records', () => {
+  // Literal Fake-IPs must still be classified non-public so raw IP URLs remain blocked.
+  assert.equal(isPublicUnicastIp('198.18.0.46'), false);
+  const proxy = new CastStreamProxy();
+  assert.throws(
+    () =>
+      proxy.registerRootTicket({
+        kind: 'flv',
+        receiverId: 'tv-fakeip-literal',
+        slotIndex: 0,
+        epoch: 1,
+        targetUrl: 'http://198.18.0.46/live.flv',
+        referer: 'https://www.huya.com/',
+      }),
+    /Blocked non-public IP literal/
+  );
+
+  const localBench = new Set(['198.18.0.1']);
+  // Standard TUN Fake-IP domain resolution (e.g. Clash/Mihomo/sing-box/OpenClash)
+  assert.deepEqual(
+    validatePublicDnsRecords(
+      'api.live.bilibili.com',
+      [{ address: '198.18.0.46', family: 4 }],
+      false,
+      localBench
+    ),
+    { address: '198.18.0.46', family: 4 }
+  );
+  // Fake-IP IPv4 + real public unicast IPv6
+  assert.deepEqual(
+    validatePublicDnsRecords(
+      'mp.huya.com',
+      [
+        { address: '198.19.12.34', family: 4 },
+        { address: '2606:4700:4700::1111', family: 6 },
+      ],
+      false,
+      localBench
+    ),
+    { address: '198.19.12.34', family: 4 }
+  );
+
+  // Local TUN adapter's own IP, network/broadcast, mapped IPv6, private/loopback mix, and Fake-IP + public IPv4 mix must all be rejected.
+  const rejectedSets = [
+    [{ address: '198.18.0.1', family: 4 }],
+    [{ address: '198.18.0.0', family: 4 }],
+    [{ address: '198.19.255.255', family: 4 }],
+    [{ address: '::ffff:198.18.0.46', family: 6 }],
+    [
+      { address: '198.18.0.46', family: 4 },
+      { address: '127.0.0.1', family: 4 },
+    ],
+    [
+      { address: '198.18.0.46', family: 4 },
+      { address: 'fc00::1', family: 6 },
+    ],
+    [
+      { address: '198.18.0.46', family: 4 },
+      { address: '1.1.1.1', family: 4 },
+    ],
+  ];
+  for (const records of rejectedSets) {
+    assert.throws(
+      () => validatePublicDnsRecords('api.live.bilibili.com', records, false, localBench),
+      /Blocked/
+    );
   }
 });

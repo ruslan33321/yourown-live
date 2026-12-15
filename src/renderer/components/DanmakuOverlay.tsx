@@ -10,6 +10,7 @@ import {
   reflowBulletsOnResize,
   stabilizeDanmakuLanes,
 } from '../../shared/danmaku-layout';
+import { resolveMiniDanmakuArea } from '../../shared/mini-window';
 import {
   PLATFORMS,
   getDirectDanmakuMaxLength,
@@ -103,6 +104,7 @@ interface DanmakuOverlayProps {
   subscribeBatch?: DanmakuBatchSubscriber;
   subscribeSuperChat?: (slotIndex: number, listener: (ev: SuperChatEvent) => void) => () => void;
   touchLocked?: boolean;
+  miniMode?: boolean;
   superChatResyncToken?: number;
   loginHint?: string;
   delayQueue?: PlaybackDanmakuQueue;
@@ -261,6 +263,7 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
   subscribeBatch,
   subscribeSuperChat,
   touchLocked = false,
+  miniMode = false,
   superChatResyncToken,
   loginHint,
   delayQueue,
@@ -290,7 +293,7 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
   const [repeatFailure, setRepeatFailure] = useState<{ selection: DanmakuSelection; message: string } | null>(null);
   const repeatPopoverRef = useRef<HTMLDivElement | null>(null);
   const canDirectSend = supportsDirectDanmakuSend(platform);
-  const canRepeat = Boolean(canDirectSend && onSendDanmaku && !touchLocked);
+  const canRepeat = Boolean(canDirectSend && onSendDanmaku && !touchLocked && !miniMode);
   const lastSuperChatResync = useRef(superChatResyncToken);
   const canSubscribeSuperChat = Boolean(subscribeSuperChat || !subscribeBatch);
   const scBindingKey = deliveryRoomKey ?? streamKey;
@@ -304,7 +307,8 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
   const baseFont = clampDanmakuFontSize(fontSize);
   const safeFontSize = Math.max(12, Math.min(64, Math.round(baseFont * (explicitFontScale ?? 1))));
   const safeSpeed = clampDanmakuSpeed(speed);
-  const areaRatio = AREA_RATIO[area] ?? AREA_RATIO.half;
+  const effectiveArea = resolveMiniDanmakuArea(area, miniMode);
+  const areaRatio = AREA_RATIO[effectiveArea] ?? AREA_RATIO.half;
 
   const matchers = useMemo(() => compileMatchers(blockKeywords), [blockKeywords]);
   const matchersRef = useRef(matchers);
@@ -1170,15 +1174,16 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
   );
 
   if (mode === 'chat') {
-    const visibleChatMessages = chatMessages.filter((m) => {
+    const filteredChatMessages = chatMessages.filter((m) => {
       if (m.superChat && !showSuperChat) return false;
       if (matchers.length > 0 && matchers.some((fn) => fn(m.text))) return false;
       return true;
     });
+    const visibleChatMessages = miniMode ? filteredChatMessages.slice(-4) : filteredChatMessages;
     const ChatRow = canRepeat ? 'button' : 'div';
     const chatPanel = (
       <div
-        className="danmaku-chat-panel"
+        className={`danmaku-chat-panel ${miniMode ? 'is-mini' : ''}`}
         style={{ opacity: Math.min(1, safeOpacity + 0.08) }}
         onMouseEnter={() => setChatHovered(true)}
         onMouseLeave={() => setChatHovered(false)}
@@ -1229,7 +1234,7 @@ export const DanmakuOverlay = memo(function DanmakuOverlay({
           )}
         </div>
 
-        {!touchLocked && platform && onSendDanmaku && (
+        {!touchLocked && !miniMode && platform && onSendDanmaku && (
           <div className="danmaku-chat-composer">
             {canDirectSend ? (
               isPlatformLoggedIn ? (

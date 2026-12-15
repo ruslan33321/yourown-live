@@ -5,12 +5,26 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional existing tag (e.g. v0.1.23) to publish using prebuilt run artifacts'
+        required: false
+        type: string
+      windows_run_id:
+        description: 'Optional workflow run ID containing release-windows-x64 artifact'
+        required: false
+        type: string
+      macos_run_id:
+        description: 'Optional workflow run ID containing release-macos-arm64 or YourOwn-Live-mac-arm64 artifact'
+        required: false
+        type: string
 
 permissions:
   contents: read
 
 jobs:
   build-windows:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_run_id != '') }}
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -50,6 +64,7 @@ jobs:
           if-no-files-found: error
 
   build-macos:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.macos_run_id != '') }}
     runs-on: macos-15
     steps:
       - name: Checkout repository
@@ -83,18 +98,38 @@ jobs:
           if-no-files-found: error
 
   publish-release:
+    if: ${{ always() && (needs.build-windows.result == 'success' || needs.build-windows.result == 'skipped') && (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped') }}
     needs:
       - build-windows
       - build-macos
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: write
     steps:
-      - name: Download all release artifacts
+      - name: Download built artifacts from current run
+        if: ${{ needs.build-windows.result == 'success' || needs.build-macos.result == 'success' }}
         uses: actions/download-artifact@v4
         with:
           path: release
           merge-multiple: true
+
+      - name: Download prebuilt Windows artifact from specified run
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.windows_run_id != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p release
+          gh run download "${{ inputs.windows_run_id }}" --repo "${{ github.repository }}" -n release-windows-x64 -D release
+
+      - name: Download prebuilt macOS artifact from specified run
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.macos_run_id != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p release
+          gh run download "${{ inputs.macos_run_id }}" --repo "${{ github.repository }}" -n release-macos-arm64 -D release \
+            || gh run download "${{ inputs.macos_run_id }}" --repo "${{ github.repository }}" -n YourOwn-Live-mac-arm64 -D release
 
       - name: Generate SHA256SUMS.txt
         run: |
@@ -111,10 +146,11 @@ jobs:
           cat SHA256SUMS.txt
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && startsWith(inputs.release_tag, 'v')) }}
         uses: softprops/action-gh-release@v2
         with:
-          name: YourOwn Live ${{ github.ref_name }}
+          tag_name: ${{ inputs.release_tag || github.ref_name }}
+          name: YourOwn Live ${{ inputs.release_tag || github.ref_name }}
           body: |
             ## 📦 下载说明（Windows x64 & macOS Apple Silicon）
 
@@ -128,11 +164,11 @@ jobs:
             >
             > 🔄 **如何无损升级**：用户收藏、分组、设置与登录状态均独立保存在系统用户数据目录（Windows 为 `%APPDATA%\yourown-live\`，macOS 为 `~/Library/Application Support/` 对应应用目录，可在「设置中心」底部查看完整路径），直接覆盖安装或替换应用即可保留全部数据。
 
-            ## ✨ v0.1.22 更新日志
+            ## ✨ v0.1.23 更新日志
 
-            - **SC 收纳按钮可拖动、可锁定**。按住 SC 按钮拖到合适的位置，点击旁边的锁即可固定。每个分屏分别记住位置和锁定状态，默认位置已下移，避开右上角的状态图标。
-            - **优化全局字体和排版**。界面和弹幕优先使用本机安装的 MiSans，未安装时自动使用系统字体。调大主播名和辅助文字，减少粗体，改善小窗口下的按钮间距。
-            - **按直播间设置播放延迟**。在直连模式下点击「延迟」或按 `D`，可为当前直播间设置 0～30 秒额外延迟。弹幕和醒目留言跟随画面同步显示，设置按直播间保存（#15，感谢 `@zhexin233-ui`）。
+            - **桌面小窗模式（悬浮画中画）**。点顶栏或画面上的小窗按钮，或按 `P` 进入置顶小窗（默认 `480×270`，最小 `320×180`），支持拖动顶条、自由缩放与切换已打开的分屏，目标直播间零重连；小窗内音量与静音独立于正常模式，两套窗口尺寸位置分别记忆，按 `Esc` 或 `P` 即可还原原布局。
+            - **Pad 平板看播工作台**。在局域网大屏服务中扫「Pad 平板工作台」二维码，平板浏览器与电脑共用主播库，支持最多三路同看、导播切主屏、独听、弹幕/醒目留言与触控锁，与电视投屏互不干扰（#16，感谢 `@zhexin233-ui`）。
+            - **兼容 TUN Fake-IP 代理的开播检测**。在受限 HTTP 与代理 DNS 校验中放行 RFC 2544 `198.18.0.0/15` TUN Fake-IP 解析并保留私网/回环/本机网卡及 IP 字面量防护，修复开启 Clash / Mihomo / sing-box TUN 模式时无法检测开播状态的问题。
           files: |
             release/YourOwn-Live-*-win-x64-Setup.exe
             release/YourOwn-Live-*-win-x64-Portable.zip

@@ -15,6 +15,7 @@ import type {
   LiveHubAPI,
   LiveStatusSyncPacket,
   LiveStatusCheckItem,
+  MiniWindowState,
   PersistedState,
   PlatformId,
   SuperChatEvent,
@@ -70,6 +71,12 @@ const api: LiveHubAPI = {
   setAlwaysOnTop: (flag: boolean) => ipcRenderer.invoke('livehub:set-always-on-top', flag),
   setPlayerWindowFullScreen: (flag: boolean) =>
     ipcRenderer.invoke('livehub:set-player-window-fullscreen', flag),
+  setMiniMode: (enabled: boolean, slotIndex?: number) =>
+    ipcRenderer.invoke('livehub:set-mini-mode', enabled, slotIndex),
+  getMiniModeState: () => ipcRenderer.invoke('livehub:get-mini-mode-state'),
+  setMiniAlwaysOnTop: (flag: boolean) =>
+    ipcRenderer.invoke('livehub:set-mini-always-on-top', flag),
+  getWindowVisibility: () => ipcRenderer.invoke('livehub:get-window-visibility'),
   toggleBossHide: () => ipcRenderer.invoke('livehub:toggle-boss-hide'),
   setBossKeyShortcut: (shortcut: string) =>
     ipcRenderer.invoke('livehub:set-boss-key', shortcut),
@@ -242,6 +249,15 @@ const api: LiveHubAPI = {
     ipcRenderer.on('livehub:fullscreen-changed', listener);
     return () => {
       ipcRenderer.removeListener('livehub:fullscreen-changed', listener);
+    };
+  },
+  onMiniModeChanged: (callback: (state: MiniWindowState) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, state: MiniWindowState) => {
+      callback(state);
+    };
+    ipcRenderer.on('livehub:mini-mode-changed', listener);
+    return () => {
+      ipcRenderer.removeListener('livehub:mini-mode-changed', listener);
     };
   },
   onUpdateDownloadProgress: (callback: (progress: UpdateDownloadProgress) => void) => {

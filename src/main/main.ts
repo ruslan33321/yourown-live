@@ -40,6 +40,7 @@ import {
   suggestWebSiteName,
 } from '../shared/platforms';
 import { clampStageDockCount, clampStageRowRatio, resolveStageMainSlotIndex } from '../shared/stage-layout';
+import { NORMAL_WINDOW_MIN_HEIGHT, NORMAL_WINDOW_MIN_WIDTH, createInitialMiniWindowState } from '../shared/mini-window';
 import type {
   ActiveWatchPanePayload,
   AppSettings,
@@ -49,6 +50,8 @@ import type {
   ChannelPlatform,
   DirectStreamRequest,
   LiveStatusCheckItem,
+  MiniWindowBounds,
+  MiniWindowState,
   PaneSlot,
   PendingRecording,
   PlayerLiveStatusReport,
@@ -63,6 +66,7 @@ import type {
 } from '../shared/types';
 import { WatchStatsTracker } from '../shared/watch-stats-tracker';
 import { finishStateSaveForQuit, StatePersistence } from './state-persistence';
+import { MiniWindowController } from './mini-window-controller';
 import { projectPadAuthSummary } from './pad-projection';
 import { CastServer } from './cast-server';
 import { LIVEHUB_PARTITION as LIVEHUB_PARTITION_SHARED } from './constants';
@@ -150,6 +154,9 @@ let isBossHidden = false;
 let isQuitting = false;
 let currentBossShortcut = DEFAULT_BOSS_KEY_SHORTCUT;
 let latestWindowBounds: WindowBounds | undefined;
+let latestMiniWindowBounds: MiniWindowBounds | undefined;
+let currentWindowDarkTheme = false;
+let miniWindowController: MiniWindowController | null = null;
 let lastSavedState: PersistedState | null = null;
 let stateAuthority: VersionedStateAuthority | null = null;
 let pendingStateLoad: Promise<PersistedState | null> | null = null;
@@ -157,6 +164,7 @@ const statePersistence = new StatePersistence({
   getFilePath: getStateFilePath,
   getLatestState: () => stateAuthority?.getState() ?? lastSavedState,
   getWindowBounds: () => latestWindowBounds,
+  getMiniWindowBounds: () => latestMiniWindowBounds,
   onReadOnlyRecoveryChanged: (readOnly, error) => {
     if (readOnly) {
       recordDiagnostic('warn', 'system', `无法读取状态文件，已保护原文件：${error instanceof Error ? error.message : String(error)}`);
@@ -377,6 +385,7 @@ async function readPersistedState(): Promise<PersistedState | null> {
   stateAuthority = authority;
   lastSavedState = loaded;
   latestWindowBounds = loaded.settings.windowBounds;
+  latestMiniWindowBounds = loaded.settings.miniWindowBounds;
   liveStatuses.setChannels(loaded.channels, false);
   if (recovering) {
     castServer?.notifyLibrarySynced(authority.getLibrarySnapshot());
@@ -1047,6 +1056,15 @@ function updateTrayMenu(): void {
       },
     },
     {
+      label: miniWindowController?.getState().active ? '返回主窗口（退出小窗）' : '小窗播放',
+      click: () => {
+        showMainWindow();
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('livehub:tray-action', 'toggle-mini-window');
+        }
+      },
+    },
+    {
       label: '全局静音 / 恢复声音',
       click: () => {
         if (mainWindow && !mainWindow.isDestroyed()) {
@@ -1058,27 +1076,33 @@ function updateTrayMenu(): void {
       label: '大屏投屏与手机遥控',
       click: () => {
         showMainWindow();
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('livehub:tray-action', 'open-cast');
-        }
+        void miniWindowController?.setMiniMode(false).finally(() => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('livehub:tray-action', 'open-cast');
+          }
+        });
       },
     },
     {
       label: '观看时长统计',
       click: () => {
         showMainWindow();
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('livehub:tray-action', 'open-watch-stats');
-        }
+        void miniWindowController?.setMiniMode(false).finally(() => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('livehub:tray-action', 'open-watch-stats');
+          }
+        });
       },
     },
     {
       label: '账号管理与诊断日志',
       click: () => {
         showMainWindow();
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('livehub:tray-action', 'open-settings');
-        }
+        void miniWindowController?.setMiniMode(false).finally(() => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('livehub:tray-action', 'open-settings');
+          }
+        });
       },
     },
     { type: 'separator' },
@@ -1122,15 +1146,177 @@ function createTray(): void {
   }
 }
 
+function applyWindowChrome(mode: 'normal' | 'mini', isDark = currentWindowDarkTheme): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  try {
+    mainWindow.setBackgroundColor(mode === 'mini' ? '#000000' : (isDark ? '#0c0c0f' : '#f3f3f6'));
+    if (!isMac) {
+      mainWindow.setTitleBarOverlay({
+        color: '#00000000',
+        symbolColor: mode === 'mini' ? '#ececef' : (isDark ? '#ececef' : '#18181b'),
+        height: mode === 'mini' ? 30 : 48,
+      });
+    }
+  } catch {
+    // Ignore on unsupported platforms
+  }
+}
+
+function exitPlayerWindowFullscreenNow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (playerWindowFullscreen === 'reentering') {
+    playerWindowFullscreen = 'leaving';
+  } else if (playerWindowFullscreen === 'active') {
+    playerWindowFullscreen = 'leaving';
+    mainWindow.setFullScreen(false);
+  }
+}
+
+function ensureMiniWindowController(): MiniWindowController {
+  if (miniWindowController) return miniWindowController;
+  miniWindowController = new MiniWindowController({
+    isMac,
+    isAvailable: () => Boolean(mainWindow && !mainWindow.isDestroyed()),
+    isFullScreen: () => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFullScreen()),
+    isPlayerFullScreen: () => playerWindowFullscreen !== null,
+    exitPlayerFullScreen: () => exitPlayerWindowFullscreenNow(),
+    waitForLeaveFullScreen: (timeoutMs) =>
+      new Promise<boolean>((resolve) => {
+        const win = mainWindow;
+        if (!win || win.isDestroyed() || !win.isFullScreen()) {
+          resolve(true);
+          return;
+        }
+        let settled = false;
+        const finish = (left: boolean) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (!win.isDestroyed()) {
+            win.removeListener('leave-full-screen', onLeave);
+          }
+          resolve(left);
+        };
+        const onLeave = () => finish(true);
+        const timer = setTimeout(() => {
+          finish(!win.isDestroyed() && !win.isFullScreen());
+        }, timeoutMs);
+        win.once('leave-full-screen', onLeave);
+      }),
+    isFullScreenable: () =>
+      Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFullScreenable()),
+    setFullScreenable: (flag) => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setFullScreenable(flag);
+    },
+    isMaximized: () => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isMaximized()),
+    isMinimized: () => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isMinimized()),
+    isVisible: () => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()),
+    unmaximize: () => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.unmaximize();
+    },
+    waitForUnmaximize: (timeoutMs) =>
+      new Promise<boolean>((resolve) => {
+        const win = mainWindow;
+        if (!win || win.isDestroyed() || !win.isMaximized()) {
+          resolve(true);
+          return;
+        }
+        let settled = false;
+        const finish = (ok: boolean) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (!win.isDestroyed()) {
+            win.removeListener('unmaximize', onUnmax);
+          }
+          resolve(ok);
+        };
+        const onUnmax = () => finish(true);
+        const timer = setTimeout(() => {
+          finish(!win.isDestroyed() && !win.isMaximized());
+        }, timeoutMs);
+        win.once('unmaximize', onUnmax);
+      }),
+    maximize: () => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.maximize();
+    },
+    getBounds: () => mainWindow!.getBounds(),
+    getNormalBounds: () => mainWindow!.getNormalBounds(),
+    setBounds: (b) => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setBounds(b, false);
+    },
+    setMinimumSize: (w, h) => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setMinimumSize(w, h);
+    },
+    isAlwaysOnTop: () => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isAlwaysOnTop()),
+    setAlwaysOnTop: (flag, level = 'floating') => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.setAlwaysOnTop(flag, level);
+      }
+    },
+    isMaximizable: () => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isMaximizable()),
+    setMaximizable: (flag) => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setMaximizable(flag);
+    },
+    isMinimizable: () => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isMinimizable()),
+    setMinimizable: (flag) => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setMinimizable(flag);
+    },
+    setWindowButtonVisibility: (visible) => {
+      if (isMac && mainWindow && !mainWindow.isDestroyed() && typeof mainWindow.setWindowButtonVisibility === 'function') {
+        mainWindow.setWindowButtonVisibility(visible);
+      }
+    },
+    setAspectRatio: (ratio) => {
+      if (mainWindow && !mainWindow.isDestroyed() && typeof mainWindow.setAspectRatio === 'function') {
+        mainWindow.setAspectRatio(ratio);
+      }
+    },
+    applyWindowChrome: (mode) => applyWindowChrome(mode, currentWindowDarkTheme),
+    getCurrentDisplayWorkArea: () => {
+      const refBounds = mainWindow && !mainWindow.isDestroyed() ? mainWindow.getBounds() : { x: 0, y: 0, width: 1280, height: 720 };
+      return screen.getDisplayMatching(refBounds).workArea;
+    },
+    getAllDisplayWorkAreas: () => screen.getAllDisplays().map((d) => d.workArea),
+    getSavedMiniBounds: () => latestMiniWindowBounds,
+    saveMiniBounds: (b) => {
+      latestMiniWindowBounds = b;
+    },
+    onStateChanged: (nextState: MiniWindowState) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        try {
+          mainWindow.webContents.send('livehub:mini-mode-changed', nextState);
+        } catch {
+          // Ignore if webContents is not ready
+        }
+      }
+      updateTrayMenu();
+    },
+  });
+  return miniWindowController;
+}
+
+const handleDisplayMetricsChange = () => {
+  miniWindowController?.ensureMiniBoundsVisible();
+};
+
 function captureWindowBounds(): void {
-  if (!stateAuthority || !mainWindow || mainWindow.isDestroyed() || mainWindow.isFullScreen()) return;
+  if (!stateAuthority || !mainWindow || mainWindow.isDestroyed()) return;
+  if (miniWindowController?.canCaptureMiniBounds()) {
+    miniWindowController.captureCurrentMiniBounds();
+    return;
+  }
+  if (miniWindowController && !miniWindowController.canCaptureNormalBounds()) {
+    return;
+  }
+  if (mainWindow.isFullScreen() || mainWindow.isMinimized()) return;
   const isMaximized = mainWindow.isMaximized();
   const b = isMaximized ? mainWindow.getNormalBounds() : mainWindow.getBounds();
   latestWindowBounds = {
     x: b.x,
     y: b.y,
-    width: Math.max(980, b.width),
-    height: Math.max(620, b.height),
+    width: Math.max(NORMAL_WINDOW_MIN_WIDTH, b.width),
+    height: Math.max(NORMAL_WINDOW_MIN_HEIGHT, b.height),
     isMaximized,
   };
 }
@@ -1259,6 +1445,8 @@ async function shutdownAndExit(): Promise<void> {
   danmakuManager.stopAll();
   cleanupStreamExtractor();
   globalShortcut.unregisterAll();
+  screen.removeListener('display-removed', handleDisplayMetricsChange);
+  screen.removeListener('display-metrics-changed', handleDisplayMetricsChange);
 
   if (tray) {
     try {
@@ -1441,7 +1629,9 @@ function configureApplicationMenu(): void {
 function createMainWindow(initialState: PersistedState): void {
   const bounds = validateSavedBounds(latestWindowBounds ?? initialState.settings.windowBounds);
   const startDark = initialState.settings.theme === 'dark';
+  currentWindowDarkTheme = startDark;
   playerWindowFullscreen = null;
+  ensureMiniWindowController();
 
   mainWindow = new BrowserWindow({
     x: bounds.x,
@@ -1481,8 +1671,12 @@ function createMainWindow(initialState: PersistedState): void {
   mainWindow.on('resize', scheduleBoundsPersist);
   mainWindow.on('move', scheduleBoundsPersist);
   mainWindow.on('maximize', scheduleBoundsPersist);
-  mainWindow.on('unmaximize', scheduleBoundsPersist);
+  mainWindow.on('unmaximize', () => {
+    miniWindowController?.handleNativeUnmaximize();
+    scheduleBoundsPersist();
+  });
   mainWindow.on('enter-full-screen', () => {
+    miniWindowController?.handleUnexpectedFullScreenEnter();
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('livehub:fullscreen-changed', true);
     }
@@ -1496,6 +1690,7 @@ function createMainWindow(initialState: PersistedState): void {
       return;
     }
     playerWindowFullscreen = null;
+    miniWindowController?.handleFullScreenLeave();
     mainWindow.webContents.send('livehub:fullscreen-changed', false);
   });
   mainWindow.on('show', () => {
@@ -1511,6 +1706,7 @@ function createMainWindow(initialState: PersistedState): void {
     updateTrayMenu();
   });
   mainWindow.on('restore', () => {
+    miniWindowController?.ensureMiniBoundsVisible();
     syncDanmakuVisibility();
     updateTrayMenu();
   });
@@ -1587,6 +1783,24 @@ function createMainWindow(initialState: PersistedState): void {
     }
   });
 
+  const attachMiniWindowLifecycle = (win: BrowserWindow) => {
+    win.webContents.on(
+      'did-start-navigation',
+      (details, _url, isInPlace, isMainFrame) => {
+        if ((details.isMainFrame ?? isMainFrame) && !(details.isSameDocument ?? isInPlace)) {
+          void miniWindowController?.handleRendererReset();
+        }
+      }
+    );
+    win.webContents.on('render-process-gone', () => {
+      void miniWindowController?.handleRendererReset();
+    });
+    win.on('closed', () => {
+      miniWindowController?.handleWindowClosed();
+    });
+  };
+  attachMiniWindowLifecycle(mainWindow);
+
   mainWindow.webContents.on(
     'did-start-navigation',
     (details, _url, isInPlace, isMainFrame) => {
@@ -1660,6 +1874,23 @@ app.on('web-contents-created', (_event, contents) => {
     contents.once('destroyed', () => {
       freeWebContentsIds.delete(contents.id);
       setMobileWebContentsFlag(contents.id, false);
+    });
+
+    // Allow Escape inside a focused <webview> to exit mini mode cleanly without intercepting normal text / IME input
+    contents.on('before-input-event', (_inputEvent, input) => {
+      if (
+        input.type === 'keyDown' &&
+        !input.isAutoRepeat &&
+        !input.isComposing &&
+        input.key === 'Escape' &&
+        !input.control &&
+        !input.meta &&
+        !input.alt &&
+        !input.shift &&
+        miniWindowController?.getState().active
+      ) {
+        void miniWindowController.setMiniMode(false);
+      }
     });
 
     // Block custom desktop client protocol launches & prevent offline Douyin room from jumping to plaza
@@ -2137,14 +2368,23 @@ app.whenReady().then(async () => {
   });
 
   ipcMain.handle('livehub:set-always-on-top', (_event, flag: boolean) => {
-    if (!mainWindow) return false;
-    mainWindow.setAlwaysOnTop(Boolean(flag), 'screen-saver');
+    if (!mainWindow || mainWindow.isDestroyed()) return false;
+    const desired = Boolean(flag);
+    if (miniWindowController?.isMiniChromeActive()) {
+      miniWindowController.updateNormalAlwaysOnTop(desired);
+      return desired;
+    }
+    mainWindow.setAlwaysOnTop(desired, 'screen-saver');
     return mainWindow.isAlwaysOnTop();
   });
 
-  ipcMain.handle('livehub:set-player-window-fullscreen', (_event, flag: boolean) => {
+  ipcMain.handle('livehub:set-player-window-fullscreen', async (_event, flag: boolean) => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     if (flag) {
+      if (miniWindowController?.isMiniChromeActive()) {
+        await miniWindowController.setMiniMode(false);
+        if (!mainWindow || mainWindow.isDestroyed()) return;
+      }
       if (playerWindowFullscreen === 'leaving') {
         playerWindowFullscreen = 'reentering';
       } else if (playerWindowFullscreen === null && !mainWindow.isFullScreen()) {
@@ -2152,12 +2392,57 @@ app.whenReady().then(async () => {
         playerWindowFullscreen = 'active';
         mainWindow.setFullScreen(true);
       }
-    } else if (playerWindowFullscreen === 'reentering') {
-      playerWindowFullscreen = 'leaving';
-    } else if (playerWindowFullscreen === 'active') {
-      playerWindowFullscreen = 'leaving';
-      mainWindow.setFullScreen(false);
+    } else {
+      exitPlayerWindowFullscreenNow();
     }
+  });
+
+  ipcMain.handle('livehub:set-mini-mode', async (event, enabled: boolean, slotIndex?: number) => {
+    if (
+      isQuitting ||
+      !mainWindow ||
+      mainWindow.isDestroyed() ||
+      event.sender !== mainWindow.webContents ||
+      event.senderFrame !== event.sender.mainFrame
+    ) {
+      return miniWindowController?.getState() ?? createInitialMiniWindowState();
+    }
+    const ctrl = ensureMiniWindowController();
+    return ctrl.setMiniMode(Boolean(enabled), slotIndex);
+  });
+
+  ipcMain.handle('livehub:get-mini-mode-state', (event) => {
+    if (
+      !mainWindow ||
+      mainWindow.isDestroyed() ||
+      event.sender !== mainWindow.webContents ||
+      event.senderFrame !== event.sender.mainFrame
+    ) {
+      return createInitialMiniWindowState();
+    }
+    return ensureMiniWindowController().getState();
+  });
+
+  ipcMain.handle('livehub:set-mini-always-on-top', (event, flag: boolean) => {
+    if (
+      isQuitting ||
+      !mainWindow ||
+      mainWindow.isDestroyed() ||
+      event.sender !== mainWindow.webContents ||
+      event.senderFrame !== event.sender.mainFrame
+    ) {
+      return miniWindowController?.getState() ?? createInitialMiniWindowState();
+    }
+    return ensureMiniWindowController().setMiniAlwaysOnTop(Boolean(flag));
+  });
+
+  ipcMain.handle('livehub:get-window-visibility', () => {
+    const hidden =
+      !mainWindow ||
+      mainWindow.isDestroyed() ||
+      !mainWindow.isVisible() ||
+      mainWindow.isMinimized();
+    return { hidden, bossHidden: isBossHidden };
   });
 
   ipcMain.handle('livehub:toggle-boss-hide', () => toggleBossMode());
@@ -2817,19 +3102,11 @@ async function resolveShortLiveInputRestricted(
   );
 
   ipcMain.handle('livehub:set-window-theme', (_event, isDark: boolean) => {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
-    try {
-      mainWindow.setBackgroundColor(isDark ? '#0c0c0f' : '#f3f3f6');
-      if (!isMac) {
-        mainWindow.setTitleBarOverlay({
-          color: '#00000000',
-          symbolColor: isDark ? '#ececef' : '#18181b',
-          height: 48,
-        });
-      }
-    } catch {
-      // Ignore on unsupported platforms
-    }
+    currentWindowDarkTheme = Boolean(isDark);
+    applyWindowChrome(
+      miniWindowController?.isMiniChromeActive() ? 'mini' : 'normal',
+      currentWindowDarkTheme
+    );
   });
 
 
@@ -3049,6 +3326,8 @@ async function resolveShortLiveInputRestricted(
   configureApplicationMenu();
   createMainWindow(initialState);
   createTray();
+  screen.on('display-removed', handleDisplayMetricsChange);
+  screen.on('display-metrics-changed', handleDisplayMetricsChange);
   recordDiagnostic(
     'info',
     'system',

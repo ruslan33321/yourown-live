@@ -254,6 +254,7 @@ function panelReducer(state: PanelState, action: PanelAction): PanelState {
 
 interface SuperChatPanelProps {
   padMode?: boolean;
+  miniMode?: boolean;
   playerRef: RefObject<HTMLDivElement | null>;
   slotIndex: number;
   platform?: PlatformId;
@@ -277,6 +278,7 @@ const TOAST_AUTO_HIDE_MS = 10_000;
 
 export const SuperChatPanel = memo(function SuperChatPanel({
   padMode = false,
+  miniMode = false,
   playerRef,
   slotIndex,
   platform,
@@ -310,7 +312,7 @@ export const SuperChatPanel = memo(function SuperChatPanel({
   const isSupportedPlatform =
     platform === 'bilibili' || platform === 'douyu' || platform === 'huya';
   const canRender = enabled && showSuperChat && isSupportedPlatform && !isObscured;
-  const effectiveDrawerOpen = canRender && !touchLocked && state.drawerOpen;
+  const effectiveDrawerOpen = canRender && !touchLocked && !miniMode && state.drawerOpen;
 
   // Report effective drawer open state to DirectPlayer so hidden/disabled panels never lock isIdleHidden
   useEffect(() => {
@@ -469,6 +471,13 @@ export const SuperChatPanel = memo(function SuperChatPanel({
     return () => window.clearInterval(timer);
   }, [canRender, effectiveDrawerOpen, activeItems.length, updatePresentationTime]);
 
+  // Dismiss drawer when entering mini mode so Escape and controls stay unobstructed
+  useEffect(() => {
+    if (miniMode) {
+      dispatch({ type: 'set-drawer', open: false });
+    }
+  }, [miniMode]);
+
   // Dismiss drawer on outside pointerdown or Escape ONLY when drawer is actually rendered
   useEffect(() => {
     if (!effectiveDrawerOpen) return;
@@ -492,17 +501,22 @@ export const SuperChatPanel = memo(function SuperChatPanel({
     };
   }, [effectiveDrawerOpen, playerRef]);
 
-  const visible = canRender && (visibleItems.length > 0 || effectiveDrawerOpen);
+  const compactMini = Boolean(miniMode);
+  const visible = canRender && (visibleItems.length > 0 || (effectiveDrawerOpen && !compactMini));
   const { layout, locked, toggleLock, handlers, suppressClick } =
-    useSuperChatPosition(playerRef, slotIndex, visible && !padMode && !touchLocked, !padMode);
+    useSuperChatPosition(playerRef, slotIndex, visible && !padMode && !compactMini && !touchLocked, !padMode && !compactMini);
   if (!visible) return null;
 
-  const pillLimit = padMode ? MAX_ACTIVE_PILLS : Math.min(MAX_ACTIVE_PILLS, Math.floor(layout.pillSpace / 48));
+  const pillLimit = compactMini
+    ? 1
+    : padMode
+      ? MAX_ACTIVE_PILLS
+      : Math.min(MAX_ACTIVE_PILLS, Math.floor(layout.pillSpace / 48));
   const activePills = activeItems.slice(0, pillLimit);
-  const inlineToast = !padMode && layout.inlineToast;
-  const opensUp = !padMode && layout.opensUp;
+  const inlineToast = !padMode && !compactMini && layout.inlineToast;
+  const opensUp = !padMode && !compactMini && layout.opensUp;
   const lockLabel = locked ? '解锁 SC 位置' : '锁定 SC 位置';
-  const panelStyle: React.CSSProperties | undefined = padMode ? undefined : {
+  const panelStyle: React.CSSProperties | undefined = padMode || compactMini ? undefined : {
     left: layout.panelLeft,
     width: layout.panelWidth,
     maxHeight: Math.min(360, layout.panelHeight),
@@ -523,13 +537,13 @@ export const SuperChatPanel = memo(function SuperChatPanel({
     >
       <div
         className="sc-bar-row"
-        style={padMode ? undefined : { left: layout.left, top: layout.top, width: layout.width, height: layout.height }}
+        style={padMode || compactMini ? undefined : { left: layout.left, top: layout.top, width: layout.width, height: layout.height }}
       >
         {!effectiveDrawerOpen && !(activeToast && inlineToast) && activePills.length > 0 && (
           <div
             className="sc-active-pills"
             aria-label="生效中的醒目留言"
-            style={padMode ? undefined : {
+            style={padMode || compactMini ? undefined : {
               maxWidth: layout.pillSpace,
               [layout.pillsOnLeft ? 'right' : 'left']: 'calc(100% + 5px)',
             }}
@@ -546,8 +560,8 @@ export const SuperChatPanel = memo(function SuperChatPanel({
                   className="sc-mini-pill"
                   style={{ '--sc-header': palette.headerColor } as React.CSSProperties}
                   title={`${item.user || '观众'} (${item.priceLabel})：${item.text}`}
-                  disabled={touchLocked}
-                  onClick={() => dispatch({ type: 'open-item', itemId: item.id })}
+                  disabled={touchLocked || compactMini}
+                  onClick={compactMini ? undefined : () => dispatch({ type: 'open-item', itemId: item.id })}
                 >
                   <span className="sc-mini-pill-price">{item.priceLabel}</span>
                   <span className="sc-mini-pill-progress" style={{ width: `${pct}%` }} />
@@ -560,22 +574,27 @@ export const SuperChatPanel = memo(function SuperChatPanel({
         <button
           type="button"
           className={`sc-toggle-capsule ${state.unreadCount > 0 ? 'has-unread' : ''} ${
-            effectiveDrawerOpen ? 'active' : ''
+            effectiveDrawerOpen && !compactMini ? 'active' : ''
           }`}
-          aria-expanded={effectiveDrawerOpen}
-          disabled={touchLocked}
+          aria-expanded={effectiveDrawerOpen && !compactMini}
+          disabled={touchLocked || compactMini}
           aria-label={
-            effectiveDrawerOpen
-              ? '收起醒目留言历史'
-              : `展开醒目留言历史（${visibleItems.length}条）`
+            compactMini
+              ? `醒目留言（${visibleItems.length}条）`
+              : effectiveDrawerOpen
+                ? '收起醒目留言历史'
+                : `展开醒目留言历史（${visibleItems.length}条）`
           }
           title={
-            (effectiveDrawerOpen ? '收起醒目留言 (Esc)' : `查看历史醒目留言（共 ${visibleItems.length} 条）`) +
-            (padMode ? '' : locked ? ' · 位置已锁定' : ' · 拖动调整位置')
+            compactMini
+              ? `醒目留言（共 ${visibleItems.length} 条，返回主窗口可查看完整历史）`
+              : (effectiveDrawerOpen ? '收起醒目留言 (Esc)' : `查看历史醒目留言（共 ${visibleItems.length} 条）`) +
+                (padMode ? '' : locked ? ' · 位置已锁定' : ' · 拖动调整位置')
           }
-          data-locked={padMode ? undefined : locked}
-          {...(padMode ? undefined : handlers)}
+          data-locked={padMode || compactMini ? undefined : locked}
+          {...(padMode || compactMini ? undefined : handlers)}
           onClick={(e) => {
+            if (compactMini) return;
             if (padMode || e.detail === 0 || !suppressClick()) dispatch({ type: 'toggle-drawer' });
           }}
         >
@@ -585,9 +604,9 @@ export const SuperChatPanel = memo(function SuperChatPanel({
           {state.unreadCount > 0 && !effectiveDrawerOpen && (
             <span className="sc-unread-dot" aria-hidden="true" />
           )}
-          {effectiveDrawerOpen !== opensUp ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+          {!compactMini && (effectiveDrawerOpen !== opensUp ? <ChevronUp size={12} /> : <ChevronDown size={12} />)}
         </button>
-        {!padMode && (
+        {!padMode && !compactMini && (
           <button
             type="button"
             className="sc-position-lock"
@@ -602,13 +621,13 @@ export const SuperChatPanel = memo(function SuperChatPanel({
         )}
       </div>
 
-      {!effectiveDrawerOpen && activeToast && (padMode || layout.toastWidth > 0) && (
+      {(!effectiveDrawerOpen || compactMini) && activeToast && (padMode || compactMini || layout.toastWidth > 0) && (
         <div
           className={`sc-toast-card ${inlineToast ? 'is-inline' : ''}`}
           role="status"
           style={
             {
-              ...(!padMode && {
+              ...(!padMode && !compactMini && {
                 ...(inlineToast ? { top: layout.top, height: layout.height } : panelStyle),
                 left: layout.toastLeft,
                 width: layout.toastWidth,
@@ -627,7 +646,7 @@ export const SuperChatPanel = memo(function SuperChatPanel({
           }
           onMouseEnter={() => setToastHovered(true)}
           onMouseLeave={() => setToastHovered(false)}
-          onClick={touchLocked ? undefined : () => dispatch({ type: 'open-item', itemId: activeToast.id })}
+          onClick={touchLocked || compactMini ? undefined : () => dispatch({ type: 'open-item', itemId: activeToast.id })}
         >
           <div className="sc-card-head">
             <span className="sc-card-price">{activeToast.priceLabel}</span>
@@ -649,7 +668,7 @@ export const SuperChatPanel = memo(function SuperChatPanel({
         </div>
       )}
 
-      {effectiveDrawerOpen && (
+      {effectiveDrawerOpen && !compactMini && (
         <div className="sc-history-drawer" style={panelStyle} role="region" aria-label="醒目留言历史">
           <div className="sc-drawer-header">
             <div className="sc-drawer-title">

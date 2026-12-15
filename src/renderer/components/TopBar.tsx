@@ -13,6 +13,7 @@ import {
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
+  PictureInPicture2,
   Pin,
   PinOff,
   Sparkles,
@@ -45,6 +46,8 @@ interface TopBarProps {
   onChangeStageDockCount: (delta: -1 | 1) => void;
   onToggleGlobalMute: () => void;
   onToggleAlwaysOnTop: () => void;
+  canEnterMiniMode?: boolean;
+  onEnterMiniMode: () => void;
   onToggleAutoQuality: () => void;
   onToggleHideGifts: () => void;
   onToggleVolumeNormalize: () => void;
@@ -133,6 +136,8 @@ export function TopBar({
   onChangeStageDockCount,
   onToggleGlobalMute,
   onToggleAlwaysOnTop,
+  canEnterMiniMode = false,
+  onEnterMiniMode,
   onToggleAutoQuality,
   onToggleHideGifts,
   onToggleVolumeNormalize,
@@ -545,6 +550,16 @@ export function TopBar({
           aria-label={`当前外观：${THEME_LABELS[theme]}（点击切换 浅色 / 暗色观影 / 跟随系统）`}
         >
           {theme === 'dark' ? <Moon size={17} /> : theme === 'system' ? <Monitor size={17} /> : <Sun size={17} />}
+        </button>
+
+        <button
+          className="tb-btn"
+          disabled={!canEnterMiniMode}
+          onClick={onEnterMiniMode}
+          data-tip={canEnterMiniMode ? '小窗播放 (P)' : '打开直播间后可开启小窗播放'}
+          aria-label="小窗播放"
+        >
+          <PictureInPicture2 size={17} />
         </button>
 
         <button

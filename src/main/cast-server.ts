@@ -95,6 +95,7 @@ const DEV_PROXY_ALLOW_PREFIXES = [
   '/src/renderer/styles/',
   '/src/renderer/assets/',
   '/src/shared/danmaku-layout',
+  '/src/shared/mini-window',
   '/src/shared/platforms',
   '/src/shared/superchat',
   '/src/shared/superchat-position',

@@ -233,6 +233,20 @@
   background: var(--danger-soft);
 }
 
+.tb-btn:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.tb-btn:disabled:hover {
+  color: var(--text-2);
+  background: transparent;
+}
+
+.tb-btn:disabled:active {
+  transform: none;
+}
+
 .tb-btn.is-off {
   color: var(--text-3);
 }

@@ -1,0 +1,445 @@
+/* =============================================================================
+ * Mini-Window (Picture-in-Picture) Mode
+ * ========================================================================== */
+
+.app-shell.is-mini-window .topbar,
+.app-shell.is-mini-window .sidebar-shell,
+.app-shell.is-mini-window .split-divider,
+.app-shell.is-mini-window .state-persistence-warning {
+  display: none !important;
+}
+
+.app-shell.is-mini-window .workspace,
+.app-shell.is-mini-window .stage,
+.app-shell.is-mini-window .split-grid {
+  padding: 0 !important;
+  margin: 0 !important;
+  gap: 0 !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  overflow: hidden !important;
+}
+
+.app-shell.is-mini-window .live-dot.live::after,
+.app-shell.is-mini-window .eq-bars i {
+  animation: none !important;
+}
+
+.pane-wrapper.is-hidden-by-mini {
+  display: none !important;
+}
+
+.pane-wrapper.is-mini-target {
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  z-index: 9000 !important;
+  border-radius: 0 !important;
+  border: none !important;
+  box-shadow: none !important;
+  background: #000 !important;
+  grid-column: 1 / -1 !important;
+  grid-row: 1 / -1 !important;
+}
+
+.pane-wrapper.is-mini-target .pane-toolbar,
+.pane-wrapper.is-mini-target .stage-dock-switch-overlay {
+  display: none !important;
+}
+
+.pane-wrapper.is-mini-target .direct-stage,
+.pane-wrapper.is-mini-target .direct-player-root {
+  width: 100%;
+  height: 100%;
+}
+
+.pane-wrapper.is-mini-target .web-pane-stage {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+}
+
+/* ---------------------------------------------------------------------------
+ * Mini top drag strip & hover header
+ * ------------------------------------------------------------------------ */
+.mini-top-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 8px;
+  color: #f4f4f6;
+  -webkit-app-region: drag;
+  user-select: none;
+  z-index: 28;
+}
+
+.mini-top-bar.is-floating {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 36px;
+  padding-top: 2px;
+  background: linear-gradient(
+    180deg,
+    rgba(0, 0, 0, 0.68) 0%,
+    rgba(0, 0, 0, 0.28) 65%,
+    transparent 100%
+  );
+  transition: opacity 0.2s ease, background 0.2s ease;
+}
+
+.mini-top-bar.is-floating.is-idle {
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.34) 0%, transparent 100%);
+}
+
+.mini-top-bar.is-floating.is-idle .mini-top-left {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.mini-top-bar.is-docked {
+  flex-shrink: 0;
+  background: #14151a;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.mini-top-left {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  transition: opacity 0.18s ease;
+}
+
+.mini-top-left > *,
+.mini-ctrl-btn,
+.mini-switcher-wrap,
+.mini-popover-menu,
+.mini-more-wrap {
+  -webkit-app-region: no-drag;
+}
+
+.mini-drag-handle-pill {
+  position: absolute;
+  top: 5px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 30px;
+  height: 3px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.28);
+  pointer-events: none;
+  transition: opacity 0.2s ease, background 0.2s ease;
+}
+
+.mini-top-bar.is-floating:hover .mini-drag-handle-pill {
+  background: rgba(255, 255, 255, 0.56);
+}
+
+.mini-ctrl-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 24px;
+  min-width: 24px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(20, 20, 26, 0.62);
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.mini-ctrl-btn:has(> svg:only-child) {
+  padding: 0;
+}
+
+.mini-ctrl-btn:hover {
+  background: rgba(56, 56, 68, 0.85);
+  border-color: rgba(255, 255, 255, 0.24);
+  color: #fff;
+}
+
+.mini-ctrl-btn.is-active {
+  color: #d4d2ff;
+  background: rgba(116, 113, 255, 0.42);
+  border-color: rgba(160, 158, 255, 0.48);
+}
+
+.mini-ctrl-btn.is-danger {
+  color: #ffc2cc;
+  background: rgba(255, 61, 94, 0.36);
+  border-color: rgba(255, 120, 140, 0.45);
+}
+
+.mini-top-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 240px;
+  margin-left: 2px;
+  -webkit-app-region: drag;
+}
+
+.mini-platform-tag {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.mini-top-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.92);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
+}
+
+/* ---------------------------------------------------------------------------
+ * DirectPlayer mini-mode bottom controls & popovers
+ * ------------------------------------------------------------------------ */
+.direct-player-root.is-mini-mode .direct-controls-bar {
+  padding: 20px 8px 6px;
+  gap: 4px;
+  -webkit-app-region: no-drag;
+}
+
+.direct-player-root.is-mini-mode .direct-controls-group {
+  gap: 3px;
+}
+
+.direct-player-root.is-mini-mode .direct-ctrl-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+}
+
+.direct-player-root.is-mini-mode .direct-volume-slider {
+  width: 54px;
+}
+
+.direct-player-root.is-mini-mode.is-idle .direct-controls-bar {
+  opacity: 0 !important;
+  transform: translateY(6px) !important;
+  pointer-events: none !important;
+}
+
+.direct-player-root.is-mini-mode.is-idle .direct-controls-bar > * {
+  pointer-events: none !important;
+}
+
+.direct-player-root.is-mini-mode .direct-playback-center {
+  width: 48px;
+  height: 48px;
+}
+
+.mini-quality-select {
+  height: 24px;
+  max-width: 84px;
+  padding: 0 5px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(20, 20, 26, 0.72);
+  color: #f4f4f6;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.mini-quality-select option {
+  background: #1d1d22;
+  color: #f4f4f6;
+}
+
+.mini-switcher-wrap,
+.mini-more-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.mini-popover-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 40;
+  min-width: 156px;
+  max-width: 220px;
+  max-height: min(220px, 68vh);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(20, 21, 27, 0.96);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48);
+  color: #f4f4f6;
+}
+
+.mini-popover-menu.is-top {
+  left: 0;
+  right: auto;
+  top: calc(100% + 4px);
+  bottom: auto;
+}
+
+.mini-popover-section {
+  padding: 3px 7px 2px;
+  font-size: 10px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.48);
+  letter-spacing: 0.03em;
+}
+
+.mini-popover-sep {
+  height: 1px;
+  margin: 3px 4px;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.mini-popover-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.9);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.mini-popover-item:hover {
+  background: rgba(255, 255, 255, 0.11);
+}
+
+.mini-popover-item.is-active {
+  color: #c8c6ff;
+  background: rgba(116, 113, 255, 0.24);
+}
+
+.mini-popover-item-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------------------------------------------------------------------------
+ * Compact Danmaku & SuperChat adjustments in mini mode
+ * ------------------------------------------------------------------------ */
+.danmaku-chat-panel.is-mini {
+  left: 6px;
+  bottom: 40px;
+  width: min(210px, 62%);
+  max-height: 42%;
+  border-radius: 8px;
+  background: rgba(14, 14, 18, 0.62);
+}
+
+.danmaku-chat-panel.is-mini .danmaku-chat-scroll {
+  padding: 5px 7px;
+  gap: 2px;
+}
+
+.direct-player-root.is-mini-mode .sc-overlay-anchor {
+  position: absolute;
+  left: 8px;
+  right: auto;
+  top: auto;
+  bottom: 42px;
+  inset: auto auto 42px 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  max-width: calc(100vw - 16px);
+  pointer-events: none;
+}
+
+.direct-player-root.is-mini-mode .sc-bar-row {
+  position: static;
+  width: auto;
+  height: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  pointer-events: auto;
+}
+
+.direct-player-root.is-mini-mode .sc-active-pills {
+  position: static;
+}
+
+.direct-player-root.is-mini-mode .sc-toast-card {
+  position: static;
+  width: auto;
+  max-width: min(230px, calc(100vw - 24px));
+  pointer-events: auto;
+}
+
+.direct-player-root.is-mini-mode .sc-card-body {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* Compact status / cast-suspend cards inside mini window */
+.pane-wrapper.is-mini-target .direct-status-wrap {
+  padding: 36px 12px 12px;
+}
+
+.pane-wrapper.is-mini-target .direct-status-card,
+.pane-wrapper.is-mini-target .cast-suspend-card {
+  padding: 12px;
+  gap: 6px;
+  max-width: 300px;
+}
+
+.pane-wrapper.is-mini-target .cast-suspend-icon,
+.pane-wrapper.is-mini-target .cast-suspend-desc {
+  display: none;
+}
+
+/* Transient floating notice toast (e.g. empty slot / cast suspended hint) */
+.mini-notice-toast {
+  position: fixed;
+  top: 56px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 9500;
+  padding: 7px 14px;
+  border-radius: var(--r-pill);
+  background: var(--hud-bg-solid);
+  border: 1px solid var(--hud-border);
+  color: var(--hud-text);
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.32);
+  pointer-events: none;
+  animation: livehub-reveal 0.2s var(--spring) both;
+}

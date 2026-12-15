@@ -23,6 +23,14 @@ import {
   resolveStageMainSlotIndex,
   syncStageDockOrder,
 } from '../shared/stage-layout';
+import {
+  BossVisibilityCoordinator,
+  createInitialMiniWindowState,
+  resolveActiveSlotAfterOverlayExit,
+  resolveMiniAudioState,
+  resolveMiniTargetSlot,
+  type MiniAudioOverride,
+} from '../shared/mini-window';
 import type {
   AppSettings,
   AppUpdateCheckResult,
@@ -42,6 +50,7 @@ import type {
   LayoutMode,
   LibrarySyncSnapshot,
   LiveRoomStatus,
+  MiniWindowState,
   PaneSlot,
   PaneViewMode,
   PersistedState,
@@ -151,6 +160,19 @@ export function App() {
   const [activeSlotIndex, setActiveSlotIndex] = useState(0);
   const [maximizedSlotIndex, setMaximizedSlotIndex] = useState<number | null>(null);
   const [fullscreenSlotIndex, setFullscreenSlotIndex] = useState<number | null>(null);
+  const [miniState, setMiniState] = useState<MiniWindowState>(() => createInitialMiniWindowState());
+  const [miniAudioOverride, setMiniAudioOverride] = useState<MiniAudioOverride | null>(null);
+  const [miniNotice, setMiniNotice] = useState<string | null>(null);
+  const miniNoticeTimerRef = useRef<number | null>(null);
+  const miniStateRef = useRef<MiniWindowState>(miniState);
+  miniStateRef.current = miniState;
+  const maximizedSlotRef = useRef<number | null>(maximizedSlotIndex);
+  maximizedSlotRef.current = maximizedSlotIndex;
+  const castSuspendedSlotRef = useRef<number | null>(null);
+  const enterMiniModeRef = useRef<(requestedSlotIndex?: number) => Promise<void>>(async () => {});
+  const exitMiniModeRef = useRef<() => Promise<void>>(async () => {});
+  const miniToggleMuteRef = useRef<() => void>(() => {});
+  const webviewFullscreenReqRef = useRef(0);
   const [webviewPreloadPath, setWebviewPreloadPath] = useState('');
   const [loginModalOpen, setLoginModalOpen] = useState(false);
   const [watchStatsModalOpen, setWatchStatsModalOpen] = useState(false);
@@ -170,8 +192,8 @@ export function App() {
   const [bossHidden, setBossHidden] = useState(false);
   const bossHiddenRef = useRef(false);
   bossHiddenRef.current = bossHidden;
+  const bossVisibility = useRef(new BossVisibilityCoordinator()).current;
   const lastStatusCheckAtRef = useRef(0);
-  const muteBeforeBossRef = useRef<boolean | null>(null);
   const prevAuthRef = useRef<AuthStatusMap>(DEFAULT_AUTH_STATUS);
   const authHydratedRef = useRef(false);
   const channelsRef = useRef<Channel[]>(channels);
@@ -201,6 +223,63 @@ export function App() {
     sig: '',
     list: [],
   });
+
+  const showMiniNotice = useCallback((message: string) => {
+    setMiniNotice(message);
+    if (miniNoticeTimerRef.current !== null) {
+      window.clearTimeout(miniNoticeTimerRef.current);
+    }
+    miniNoticeTimerRef.current = window.setTimeout(() => {
+      miniNoticeTimerRef.current = null;
+      setMiniNotice(null);
+    }, 2400);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (miniNoticeTimerRef.current !== null) {
+        window.clearTimeout(miniNoticeTimerRef.current);
+      }
+    };
+  }, []);
+
+  const syncActiveSlotAfterMiniExit = useCallback(() => {
+    setActiveSlotIndex((cur) =>
+      resolveActiveSlotAfterOverlayExit(
+        cur,
+        maximizedSlotRef.current,
+        getVisibleSlotCount(settingsRef.current)
+      )
+    );
+  }, []);
+
+  useEffect(() => {
+    if (typeof window.livehub?.getMiniModeState === 'function') {
+      void window.livehub
+        .getMiniModeState()
+        .then((st) => {
+          setMiniState(st);
+          if (!st.active && st.phase === 'normal') {
+            setMiniAudioOverride(null);
+          }
+        })
+        .catch(() => {});
+    }
+    if (typeof window.livehub?.onMiniModeChanged !== 'function') return;
+    return window.livehub.onMiniModeChanged((next) => {
+      const wasMini = miniStateRef.current.active || miniStateRef.current.phase !== 'normal';
+      setMiniState(next);
+      if (next.phase === 'normal' && !next.active) {
+        setMiniAudioOverride(null);
+        if (wasMini) {
+          syncActiveSlotAfterMiniExit();
+        }
+      }
+      if (next.error) {
+        showMiniNotice(next.error);
+      }
+    });
+  }, [showMiniNotice, syncActiveSlotAfterMiniExit]);
 
   // Preserve exact array reference unless a channel's id/platform/name actually changed,
   // so 60s status/group refreshes, pin toggles, or drags never pierce React.memo(LivePane)!
@@ -361,12 +440,20 @@ export function App() {
       return null;
     };
 
+    const visibilityToken = bossVisibility.captureSnapshotToken();
     Promise.all([
       loadStateWhenReadable(),
       window.livehub.getWebviewPreloadPath(),
       window.livehub.getAuthStatus(),
-    ]).then(([state, preloadPath, initialAuth]) => {
+      typeof window.livehub.getWindowVisibility === 'function'
+        ? window.livehub.getWindowVisibility().catch(() => null)
+        : Promise.resolve(null),
+    ]).then(([state, preloadPath, initialAuth, initialVisibility]) => {
       if (!mounted || !state) return;
+      if (initialVisibility && bossVisibility.applyInitialSnapshot(visibilityToken, initialVisibility.bossHidden)) {
+        watchStatsTracker.setWindowVisibility(initialVisibility);
+        setBossHidden(bossVisibility.getBossHidden());
+      }
       const revision = state.revision ?? 1;
       stateRevisionRef.current = Math.max(stateRevisionRef.current, revision);
       adoptLibrarySnapshot({
@@ -409,22 +496,14 @@ export function App() {
 
     const unlistenBoss = window.livehub.onBossKeyTriggered((hidden) => {
       watchStatsTracker.setBossHidden(hidden);
-      setBossHidden(hidden);
-      setSettings((prev) => {
-        if (hidden) {
-          muteBeforeBossRef.current = prev.globalMuted;
-          return { ...prev, globalMuted: true };
-        }
-        const restoreMute = muteBeforeBossRef.current ?? false;
-        muteBeforeBossRef.current = null;
-        return { ...prev, globalMuted: restoreMute };
-      });
+      setBossHidden(bossVisibility.applyLiveEvent(hidden));
     });
 
     const unlistenWindowVisibility =
       typeof window.livehub.onWindowVisibilityChanged === 'function'
         ? window.livehub.onWindowVisibilityChanged((payload) => {
             watchStatsTracker.setWindowVisibility(payload);
+            setBossHidden(bossVisibility.applyLiveEvent(payload.bossHidden));
           })
         : () => {};
 
@@ -480,7 +559,17 @@ export function App() {
       typeof window.livehub.onTrayAction === 'function'
         ? window.livehub.onTrayAction((action) => {
             if (action === 'toggle-mute') {
-              setSettings((prev) => ({ ...prev, globalMuted: !prev.globalMuted }));
+              if (miniStateRef.current.active) {
+                miniToggleMuteRef.current();
+              } else {
+                setSettings((prev) => ({ ...prev, globalMuted: !prev.globalMuted }));
+              }
+            } else if (action === 'toggle-mini-window') {
+              if (miniStateRef.current.active) {
+                void exitMiniModeRef.current();
+              } else {
+                void enterMiniModeRef.current();
+              }
             } else if (action === 'open-settings') {
               setWatchStatsModalOpen(false);
               setCastModalOpen(false);
@@ -525,6 +614,7 @@ export function App() {
         ? window.livehub.onWindowFullScreenChanged((isFs) => {
             if (!isFs) {
               setFullscreenSlotIndex(null);
+              syncActiveSlotAfterMiniExit();
             }
           })
         : () => {};
@@ -1336,29 +1426,204 @@ export function App() {
     setActiveSlotIndex(slotIndex);
   }, []);
 
-  const handleToggleFullscreen = useCallback((slotIndex: number) => {
-    setFullscreenSlotIndex((cur) => {
-      const next = cur === slotIndex ? null : slotIndex;
-      if (next === null && document.fullscreenElement) {
-        void document.exitFullscreen().catch(() => {});
-      }
-      void window.livehub?.setPlayerWindowFullScreen?.(next !== null);
-      return next;
+  const castSuspendedSlotIndex = castStatus?.localSuspendActive ? castStatus.targetSlotIndex : null;
+  castSuspendedSlotRef.current = castSuspendedSlotIndex;
+
+  const canEnterMiniMode = useMemo(() => {
+    const res = resolveMiniTargetSlot(settings, {
+      fullscreenSlotIndex,
+      maximizedSlotIndex,
+      activeSlotIndex,
+      castSuspendedSlotIndex,
     });
-    setActiveSlotIndex(slotIndex);
+    return res.slotIndex !== null;
+  }, [settings, fullscreenSlotIndex, maximizedSlotIndex, activeSlotIndex, castSuspendedSlotIndex]);
+
+  const handleExitMiniMode = useCallback(async () => {
+    if (typeof window.livehub?.setMiniMode !== 'function') return;
+    const next = await window.livehub.setMiniMode(false).catch(() => null);
+    if (next) {
+      setMiniState(next);
+    }
+    setMiniAudioOverride(null);
+    syncActiveSlotAfterMiniExit();
+  }, [syncActiveSlotAfterMiniExit]);
+
+  const handleEnterMiniMode = useCallback(
+    async (requestedSlotIndex?: number) => {
+      if (typeof window.livehub?.setMiniMode !== 'function') return;
+      const target = resolveMiniTargetSlot(settingsRef.current, {
+        requestedSlotIndex,
+        fullscreenSlotIndex: fullscreenSlotRef.current,
+        maximizedSlotIndex: maximizedSlotRef.current,
+        activeSlotIndex: activeSlotRef.current,
+        castSuspendedSlotIndex: castSuspendedSlotRef.current,
+      });
+      if (target.slotIndex === null) {
+        showMiniNotice(
+          target.reason === 'cast-suspended'
+            ? '该画面正在电视大屏省流播放，请先恢复本机同看'
+            : '请先打开一个直播间或网页再开启小窗播放'
+        );
+        return;
+      }
+
+      setLoginModalOpen(false);
+      setWatchStatsModalOpen(false);
+      setCastModalOpen(false);
+      setUpdateModalOpen(false);
+
+      if (document.fullscreenElement) {
+        await document.exitFullscreen().catch(() => {});
+      }
+
+      const initialAudio = resolveMiniAudioState(target.slotIndex, settingsRef.current, {
+        miniSlotIndex: null,
+        miniOverride: null,
+        bossHidden: false,
+      });
+      setMiniAudioOverride({
+        muted: initialAudio.effectiveMuted,
+        volume: initialAudio.effectiveVolume,
+      });
+      setActiveSlotIndex(target.slotIndex);
+
+      const next = await window.livehub.setMiniMode(true, target.slotIndex).catch(() => null);
+      if (next) {
+        setMiniState(next);
+        if (next.active) {
+          setFullscreenSlotIndex(null);
+        } else {
+          setMiniAudioOverride(null);
+          if (next.error) showMiniNotice(next.error);
+        }
+      }
+    },
+    [showMiniNotice]
+  );
+
+  const handleSwitchMiniSlot = useCallback(
+    async (nextSlotIndex: number) => {
+      if (typeof window.livehub?.setMiniMode !== 'function') return;
+      const target = resolveMiniTargetSlot(settingsRef.current, {
+        requestedSlotIndex: nextSlotIndex,
+        castSuspendedSlotIndex: castSuspendedSlotRef.current,
+      });
+      if (target.slotIndex === null) {
+        if (target.reason === 'cast-suspended') {
+          showMiniNotice('该画面正在电视大屏省流播放，暂无法切入小窗');
+        }
+        return;
+      }
+      const nextPane = settingsRef.current.panes[target.slotIndex];
+      const nextVolume = Math.max(0, Math.min(1, Number.isFinite(nextPane?.volume) ? nextPane!.volume! : 1));
+      setMiniAudioOverride((prev) => ({
+        muted: prev?.muted ?? false,
+        volume: prev?.volume ?? nextVolume,
+      }));
+      setActiveSlotIndex(target.slotIndex);
+      const next = await window.livehub.setMiniMode(true, target.slotIndex).catch(() => null);
+      if (next) setMiniState(next);
+    },
+    [showMiniNotice]
+  );
+
+  const handleToggleMiniAlwaysOnTop = useCallback(async () => {
+    if (typeof window.livehub?.setMiniAlwaysOnTop !== 'function') return;
+    const next = await window.livehub
+      .setMiniAlwaysOnTop(!miniStateRef.current.alwaysOnTop)
+      .catch(() => null);
+    if (next) setMiniState(next);
   }, []);
+
+  const handleMiniToggleMute = useCallback(() => {
+    setMiniAudioOverride((prev) => {
+      const slot = miniStateRef.current.slotIndex;
+      const paneVol =
+        slot !== null && Number.isFinite(settingsRef.current.panes[slot]?.volume)
+          ? settingsRef.current.panes[slot]!.volume!
+          : 1;
+      const curMuted = prev?.muted ?? false;
+      const curVol = prev?.volume ?? paneVol;
+      return {
+        muted: !curMuted,
+        volume: curMuted && curVol === 0 ? 0.5 : curVol,
+      };
+    });
+  }, []);
+
+  const handleMiniChangeVolume = useCallback((volume: number) => {
+    const clamped = Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : 1));
+    setMiniAudioOverride((prev) => ({
+      muted: prev?.muted ?? false,
+      volume: clamped,
+    }));
+  }, []);
+
+  enterMiniModeRef.current = handleEnterMiniMode;
+  exitMiniModeRef.current = handleExitMiniMode;
+  miniToggleMuteRef.current = handleMiniToggleMute;
+
+  // Auto-exit mini mode if the target pane was cleared or hidden by layout changes
+  useEffect(() => {
+    if (!miniState.active || miniState.slotIndex === null) return;
+    const visCount = getVisibleSlotCount(settings);
+    const targetPane = settings.panes[miniState.slotIndex];
+    if (miniState.slotIndex >= visCount || !targetPane?.url) {
+      void handleExitMiniMode();
+    }
+  }, [miniState.active, miniState.slotIndex, settings, handleExitMiniMode]);
+
+  const handleToggleFullscreen = useCallback((slotIndex: number) => {
+    if (miniStateRef.current.active) {
+      void handleExitMiniMode().then(() => {
+        setFullscreenSlotIndex(slotIndex);
+        setActiveSlotIndex(slotIndex);
+        void window.livehub?.setPlayerWindowFullScreen?.(true);
+      });
+      return;
+    }
+    const exiting = fullscreenSlotRef.current === slotIndex;
+    setFullscreenSlotIndex(exiting ? null : slotIndex);
+    if (exiting && document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => {});
+    }
+    void window.livehub?.setPlayerWindowFullScreen?.(!exiting);
+    if (exiting) {
+      setActiveSlotIndex(
+        resolveActiveSlotAfterOverlayExit(
+          slotIndex,
+          maximizedSlotRef.current,
+          getVisibleSlotCount(settingsRef.current)
+        )
+      );
+    } else {
+      setActiveSlotIndex(slotIndex);
+    }
+  }, [handleExitMiniMode]);
 
   // Sync HTML5 fullscreen initiated inside a <webview> (e.g. Bilibili / Douyin / YouTube player fullscreen)
   // so the pane expands to true 100vw x 100vh instead of staying clipped inside its split cell.
   const handleWebviewHtmlFullscreenChange = useCallback((slotIndex: number, entering: boolean) => {
+    const reqId = ++webviewFullscreenReqRef.current;
+    if (entering && miniStateRef.current.active) {
+      void handleExitMiniMode().then(() => {
+        if (webviewFullscreenReqRef.current !== reqId) return;
+        setFullscreenSlotIndex(slotIndex);
+        setActiveSlotIndex(slotIndex);
+      });
+      return;
+    }
     setFullscreenSlotIndex((cur) => {
       if (entering) return slotIndex;
       return cur === slotIndex ? null : cur;
     });
-    if (entering) {
-      setActiveSlotIndex(slotIndex);
-    }
-  }, []);
+      if (entering) {
+        setActiveSlotIndex(slotIndex);
+      } else {
+        syncActiveSlotAfterMiniExit();
+      }
+    }, [handleExitMiniMode, syncActiveSlotAfterMiniExit]);
 
   const handleChangeRoomPlaybackDelay = useCallback((update: RoomPlaybackDelayUpdate) => {
     setSettings((prev) => {
@@ -1546,13 +1811,24 @@ export function App() {
       ? updateInfo.latestVersion
       : null;
 
-  // Global keyboard shortcuts: 1-4 solo, M mute active, R reload active, Tab cycle pane, Esc restore/close
+  // Global keyboard shortcuts: 1-4 solo, P mini-window, M mute active, R reload active, Tab cycle pane, Esc restore/close
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName?.toLowerCase();
-      if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) {
+      const isTextInput =
+        tag === 'textarea' ||
+        Boolean(target?.isContentEditable) ||
+        (tag === 'input' &&
+          !['range', 'button', 'checkbox', 'radio'].includes(
+            ((target as HTMLInputElement).type || '').toLowerCase()
+          ));
+      const isFormControl = isTextInput || tag === 'input' || tag === 'select';
+      if (e.key !== 'Escape' && isFormControl) {
+        return;
+      }
+      if (e.key === 'Escape' && isTextInput) {
         return;
       }
 
@@ -1576,10 +1852,16 @@ export function App() {
         if (fullscreenSlotIndex !== null) {
           e.preventDefault();
           setFullscreenSlotIndex(null);
+          syncActiveSlotAfterMiniExit();
           if (document.fullscreenElement) {
             void document.exitFullscreen().catch(() => {});
           }
           void window.livehub?.setPlayerWindowFullScreen?.(false);
+          return;
+        }
+        if (miniStateRef.current.active) {
+          e.preventDefault();
+          void handleExitMiniMode();
           return;
         }
         if (maximizedSlotIndex !== null && !document.fullscreenElement) {
@@ -1591,9 +1873,20 @@ export function App() {
 
       if (loginModalOpen || updateModalOpen || watchStatsModalOpen || castModalOpen) return;
 
+      if ((e.key === 'p' || e.key === 'P') && !e.repeat) {
+        e.preventDefault();
+        if (miniStateRef.current.active) {
+          void handleExitMiniMode();
+        } else {
+          void handleEnterMiniMode();
+        }
+        return;
+      }
+
+      const isMini = miniStateRef.current.active;
       const current = settingsRef.current;
       const visibleCount = getVisibleSlotCount(current);
-      if (e.key >= '1' && e.key <= '4') {
+      if (!isMini && e.key >= '1' && e.key <= '4') {
         const idx = Number(e.key) - 1;
         if (idx < visibleCount) {
           e.preventDefault();
@@ -1605,18 +1898,25 @@ export function App() {
 
       if (e.key === 'm' || e.key === 'M') {
         e.preventDefault();
-        handleToggleMute(activeSlotRef.current);
+        if (isMini) {
+          handleMiniToggleMute();
+        } else {
+          handleToggleMute(activeSlotRef.current);
+        }
         return;
       }
 
       if (e.key === 'r' || e.key === 'R') {
         e.preventDefault();
-        const slot = activeSlotRef.current;
+        const slot =
+          isMini && miniStateRef.current.slotIndex !== null
+            ? miniStateRef.current.slotIndex
+            : activeSlotRef.current;
         setSlotReloadTicks((prev) => prev.map((v, i) => (i === slot ? v + 1 : v)));
         return;
       }
 
-      if (e.key === 'Tab' && visibleCount > 1 && maximizedSlotIndex === null) {
+      if (!isMini && e.key === 'Tab' && visibleCount > 1 && maximizedSlotIndex === null) {
         if (current.layout === 'stage') return;
         e.preventDefault();
         setActiveSlotIndex((cur) => (cur + 1) % visibleCount);
@@ -1634,6 +1934,9 @@ export function App() {
     maximizedSlotIndex,
     handleToggleSolo,
     handleToggleMute,
+    handleEnterMiniMode,
+    handleExitMiniMode,
+    handleMiniToggleMute,
   ]);
 
   if (stateReadOnly && !hydrated) {
@@ -1654,7 +1957,7 @@ export function App() {
       data-platform={isMac ? 'darwin' : undefined}
       className={`app-shell ${hydrated ? 'is-ready' : ''} ${
         fullscreenSlotIndex !== null ? 'is-player-fullscreen' : ''
-      }`}
+      } ${miniState.active ? 'is-mini-window' : ''}`}
     >
       {splashStage !== 'gone' && (
         <div
@@ -1707,6 +2010,8 @@ export function App() {
           setSettings((prev) => ({ ...prev, globalMuted: !prev.globalMuted }))
         }
         onToggleAlwaysOnTop={() => void handleToggleAlwaysOnTop()}
+        canEnterMiniMode={canEnterMiniMode}
+        onEnterMiniMode={() => void handleEnterMiniMode()}
         onToggleAutoQuality={() =>
           setSettings((prev) => ({
             ...prev,
@@ -1852,6 +2157,15 @@ export function App() {
           activeSlotIndex={activeSlotIndex}
           maximizedSlotIndex={maximizedSlotIndex}
           fullscreenSlotIndex={fullscreenSlotIndex}
+          miniSlotIndex={miniState.active ? miniState.slotIndex : null}
+          miniAlwaysOnTop={miniState.alwaysOnTop}
+          miniAudioOverride={miniAudioOverride}
+          onEnterMiniMode={(slot) => void handleEnterMiniMode(slot)}
+          onExitMiniMode={() => void handleExitMiniMode()}
+          onToggleMiniAlwaysOnTop={() => void handleToggleMiniAlwaysOnTop()}
+          onSwitchMiniSlot={(slot) => void handleSwitchMiniSlot(slot)}
+          onMiniToggleMute={handleMiniToggleMute}
+          onMiniChangeVolume={handleMiniChangeVolume}
           webviewPreloadPath={webviewPreloadPath}
           onSelectPane={setActiveSlotIndex}
           onToggleMaximize={handleToggleMaximize}
@@ -2000,6 +2314,12 @@ export function App() {
           onRevokeDevice={handleRevokeCastDevice}
           onStopAll={handleStopAllCasting}
         />
+      )}
+
+      {miniNotice && (
+        <div className="mini-notice-toast" role="status">
+          {miniNotice}
+        </div>
       )}
 
       {!isMac && updateModalOpen && updateInfo && (

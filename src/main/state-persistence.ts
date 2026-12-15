@@ -1,11 +1,12 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import type { PersistedState, WindowBounds } from '../shared/types';
+import type { MiniWindowBounds, PersistedState, WindowBounds } from '../shared/types';
 
 interface StatePersistenceOptions {
   getFilePath: () => string;
   getLatestState: () => PersistedState | null;
   getWindowBounds: () => WindowBounds | undefined;
+  getMiniWindowBounds?: () => MiniWindowBounds | undefined;
   onStatusChanged?: (failed: boolean, error?: unknown) => void;
   onReadOnlyRecoveryChanged?: (readOnly: boolean, error?: unknown) => void;
   readFile?: (filePath: string) => Promise<string>;
@@ -21,6 +22,7 @@ export class StatePersistence {
   private retryTimer: NodeJS.Timeout | undefined;
   private flushedState: PersistedState | null = null;
   private flushedBounds: WindowBounds | undefined;
+  private flushedMiniBounds: MiniWindowBounds | undefined;
 
   constructor(private readonly options: StatePersistenceOptions) {}
 
@@ -87,7 +89,8 @@ export class StatePersistence {
         if (result === 'timeout') return result;
         if (!result || this.failed) return 'failed';
         if (this.flushedState === this.options.getLatestState() &&
-            this.flushedBounds === this.options.getWindowBounds()) return 'saved';
+            this.flushedBounds === this.options.getWindowBounds() &&
+            this.flushedMiniBounds === this.options.getMiniWindowBounds?.()) return 'saved';
       }
       return 'timeout';
     } finally {
@@ -100,18 +103,34 @@ export class StatePersistence {
     try {
       const state = this.options.getLatestState();
       const bounds = this.options.getWindowBounds();
-      if (!state || (state === this.flushedState && bounds === this.flushedBounds)) return !this.failed;
+      const miniBounds = this.options.getMiniWindowBounds?.();
+      if (
+        !state ||
+        (state === this.flushedState &&
+          bounds === this.flushedBounds &&
+          miniBounds === this.flushedMiniBounds)
+      ) {
+        return !this.failed;
+      }
 
       const files = this.options.files ?? fs;
       const filePath = this.options.getFilePath();
       const tmpPath = `${filePath}.tmp`;
-      const snapshot = { ...state, settings: { ...state.settings, ...(bounds ? { windowBounds: bounds } : {}) } };
+      const snapshot = {
+        ...state,
+        settings: {
+          ...state.settings,
+          ...(bounds ? { windowBounds: bounds } : {}),
+          ...(miniBounds ? { miniWindowBounds: miniBounds } : {}),
+        },
+      };
       await files.mkdir(path.dirname(filePath), { recursive: true });
       await files.writeFile(tmpPath, JSON.stringify(snapshot, null, 2), 'utf-8');
       if (this.readOnlyRecovery) return false;
       await files.rename(tmpPath, filePath);
       this.flushedState = state;
       this.flushedBounds = bounds;
+      this.flushedMiniBounds = miniBounds;
       clearTimeout(this.retryTimer);
       this.retryTimer = undefined;
       this.updateFailure(false);

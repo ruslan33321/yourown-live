@@ -9,7 +9,9 @@ import {
   MessageSquare,
   MessageSquareOff,
   Minimize2,
+  MoreHorizontal,
   Pause,
+  PictureInPicture2,
   Play,
   RefreshCw,
   Scan,
@@ -31,19 +33,23 @@ import { PlaybackDanmakuQueue } from '../../shared/playback-danmaku-queue';
 import { getStreamerWatchKey } from '../../shared/watch-stats';
 import {
   PLATFORMS,
+  getChannelPlatformMeta,
   getDirectDanmakuMaxLength,
   isUniformBlankVideoFrame,
   supportsDirectDanmaku,
   supportsDirectDanmakuSend,
 } from '../../shared/platforms';
+import { resolveMiniControlDensity } from '../../shared/mini-window';
 import type {
   CastStreamLoaderType,
+  ChannelPlatform,
   DanmakuArea,
   DanmakuMode,
   DanmakuStatusEvent,
   PlatformAuthInfo,
   PlatformId,
   SendDanmakuResult,
+  StreamOptionItem,
   SuperChatEvent,
   SuperChatSnapshot,
   VideoFitMode,
@@ -51,6 +57,12 @@ import type {
 import { DanmakuOverlay, type DanmakuBatchSubscriber, type DanmakuSendState } from './DanmakuOverlay';
 import { DanmakuSettingsPopover } from './DanmakuSettingsPopover';
 import { SuperChatPanel } from './SuperChatPanel';
+
+interface MiniSwitchablePaneOption {
+  slotIndex: number;
+  title: string;
+  platform: ChannelPlatform | null;
+}
 
 interface VideoLoudnessNodes {
   ctx: AudioContext;
@@ -222,6 +234,21 @@ interface DirectPlayerProps {
   onReload: () => void;
   isFullscreen?: boolean;
   onToggleFullscreen?: () => void;
+  miniMode?: boolean;
+  miniAlwaysOnTop?: boolean;
+  miniSwitchablePanes?: ReadonlyArray<MiniSwitchablePaneOption>;
+  miniQualities?: ReadonlyArray<StreamOptionItem>;
+  miniActiveQualityId?: string;
+  renderMiniTopBar?: (opts: {
+    width: number;
+    idleHidden: boolean;
+    onControlsHoverChange: (hovered: boolean) => void;
+  }) => React.ReactNode;
+  onEnterMiniMode?: () => void;
+  onExitMiniMode?: () => void;
+  onToggleMiniAlwaysOnTop?: () => void;
+  onSwitchMiniSlot?: (slotIndex: number) => void;
+  onSelectMiniQuality?: (qualityId: string) => void;
   onAutoReconnect?: (reason?: string, mediaEpoch?: number) => void;
   onFlvFallback?: () => void;
   onPlaying?: () => void;
@@ -309,6 +336,17 @@ export function DirectPlayer({
   onReload,
   isFullscreen: controlledFullscreen,
   onToggleFullscreen,
+  miniMode = false,
+  miniAlwaysOnTop = true,
+  miniSwitchablePanes,
+  miniQualities,
+  miniActiveQualityId,
+  renderMiniTopBar,
+  onEnterMiniMode,
+  onExitMiniMode,
+  onToggleMiniAlwaysOnTop,
+  onSwitchMiniSlot,
+  onSelectMiniQuality,
   onAutoReconnect,
   onFlvFallback,
   onPlaying,
@@ -366,6 +404,9 @@ export function DirectPlayer({
   const [dmPanelOpen, setDmPanelOpen] = useState(false);
   const [scDrawerOpen, setScDrawerOpen] = useState(false);
   const [composerOpen, setComposerOpen] = useState(false);
+  const [miniMoreOpen, setMiniMoreOpen] = useState(false);
+  const [miniWidth, setMiniWidth] = useState(() => (typeof window !== 'undefined' ? window.innerWidth : 480));
+  const miniMoreRef = useRef<HTMLDivElement | null>(null);
   const [composerText, setComposerText] = useState('');
   const [danmakuSendState, setDanmakuSendState] = useState<DanmakuSendState>('idle');
   const [danmakuLoginRequiredAt, setDanmakuLoginRequiredAt] = useState<number | null>(null);
@@ -391,7 +432,16 @@ export function DirectPlayer({
   const composerRef = useRef<HTMLDivElement | null>(null);
   const composerInputRef = useRef<HTMLInputElement | null>(null);
   const volumeCommitTimerRef = useRef<number | null>(null);
-  const pendingVolumeCommitRef = useRef<number | null>(null);
+  const pendingVolumeCommitRef = useRef<{
+    value: number;
+    miniMode: boolean;
+    slotIndex: number;
+    commit: ((volume: number) => void) | undefined;
+  } | null>(null);
+  const miniModeRef = useRef(miniMode);
+  miniModeRef.current = miniMode;
+  const slotIndexRef = useRef(slotIndex);
+  slotIndexRef.current = slotIndex;
   const playerHoveredRef = useRef(false);
   const latestBadgeTextRef = useRef<string>('FLV');
 
@@ -423,21 +473,46 @@ export function DirectPlayer({
   onFlvFallbackRef.current = onFlvFallback;
   onChangeVolumeRef.current = onChangeVolume;
 
+  const prevVolumeScopeRef = useRef({ miniMode, slotIndex });
   useEffect(() => {
+    const scopeChanged =
+      prevVolumeScopeRef.current.miniMode !== miniMode ||
+      prevVolumeScopeRef.current.slotIndex !== slotIndex;
+    prevVolumeScopeRef.current = { miniMode, slotIndex };
+
+    if (scopeChanged) {
+      if (volumeCommitTimerRef.current !== null) {
+        window.clearTimeout(volumeCommitTimerRef.current);
+        volumeCommitTimerRef.current = null;
+      }
+      pendingVolumeCommitRef.current = null;
+      setLocalVolume(propVolume);
+      volumeRef.current = propVolume;
+      if (videoRef.current) {
+        videoRef.current.volume = propVolume;
+      }
+      return;
+    }
+
     if (volumeCommitTimerRef.current === null) {
       setLocalVolume(propVolume);
+      volumeRef.current = propVolume;
     }
-  }, [propVolume]);
+  }, [propVolume, miniMode, slotIndex]);
 
   const flushPendingVolumeCommit = useCallback(() => {
     if (volumeCommitTimerRef.current !== null) {
       window.clearTimeout(volumeCommitTimerRef.current);
       volumeCommitTimerRef.current = null;
     }
-    if (pendingVolumeCommitRef.current !== null) {
-      const val = pendingVolumeCommitRef.current;
-      pendingVolumeCommitRef.current = null;
-      onChangeVolumeRef.current?.(val);
+    const pending = pendingVolumeCommitRef.current;
+    pendingVolumeCommitRef.current = null;
+    if (
+      pending &&
+      pending.miniMode === miniModeRef.current &&
+      pending.slotIndex === slotIndexRef.current
+    ) {
+      pending.commit?.(pending.value);
     }
   }, []);
 
@@ -449,16 +524,38 @@ export function DirectPlayer({
     if (videoRef.current) {
       videoRef.current.volume = clamped;
     }
-    pendingVolumeCommitRef.current = clamped;
+    if (miniModeRef.current) {
+      // Mini mode writes only to in-memory runtime audio overlay: commit immediately with zero cross-mode timer leak
+      if (volumeCommitTimerRef.current !== null) {
+        window.clearTimeout(volumeCommitTimerRef.current);
+        volumeCommitTimerRef.current = null;
+      }
+      pendingVolumeCommitRef.current = null;
+      onChangeVolumeRef.current?.(clamped);
+      return;
+    }
+    const capturedCommit = onChangeVolumeRef.current;
+    const capturedMini = miniModeRef.current;
+    const capturedSlot = slotIndexRef.current;
+    pendingVolumeCommitRef.current = {
+      value: clamped,
+      miniMode: capturedMini,
+      slotIndex: capturedSlot,
+      commit: capturedCommit,
+    };
     if (volumeCommitTimerRef.current !== null) {
       window.clearTimeout(volumeCommitTimerRef.current);
     }
     volumeCommitTimerRef.current = window.setTimeout(() => {
       volumeCommitTimerRef.current = null;
-      const val = pendingVolumeCommitRef.current;
+      const pending = pendingVolumeCommitRef.current;
       pendingVolumeCommitRef.current = null;
-      if (val !== null) {
-        onChangeVolumeRef.current?.(val);
+      if (
+        pending &&
+        pending.miniMode === miniModeRef.current &&
+        pending.slotIndex === slotIndexRef.current
+      ) {
+        pending.commit?.(pending.value);
       }
     }, 240);
   }, [canControlVolume]);
@@ -477,7 +574,7 @@ export function DirectPlayer({
       window.clearTimeout(idleTimerRef.current);
       idleTimerRef.current = null;
     }
-    if (!isFullscreen || padMode) {
+    if ((!isFullscreen && !miniMode) || padMode) {
       setControlsIdle(false);
       return;
     }
@@ -486,8 +583,8 @@ export function DirectPlayer({
       if (!controlsHoveredRef.current && !controlsFocusedRef.current) {
         setControlsIdle(true);
       }
-    }, 2200);
-  }, [isFullscreen, padMode]);
+    }, miniMode ? 1800 : 2200);
+  }, [isFullscreen, miniMode, padMode]);
 
   const wakeControls = useCallback(() => {
     setControlsIdle(false);
@@ -495,7 +592,7 @@ export function DirectPlayer({
   }, [scheduleIdleHide]);
 
   useEffect(() => {
-    if (!isFullscreen || padMode) {
+    if ((!isFullscreen && !miniMode) || padMode) {
       if (idleTimerRef.current !== null) {
         window.clearTimeout(idleTimerRef.current);
         idleTimerRef.current = null;
@@ -505,7 +602,7 @@ export function DirectPlayer({
       return;
     }
     controlsHoveredRef.current = false;
-    if (isPaused || dmPanelOpen || composerOpen) {
+    if (isPaused || dmPanelOpen || composerOpen || miniMoreOpen) {
       if (idleTimerRef.current !== null) {
         window.clearTimeout(idleTimerRef.current);
         idleTimerRef.current = null;
@@ -520,7 +617,42 @@ export function DirectPlayer({
         idleTimerRef.current = null;
       }
     };
-  }, [isFullscreen, padMode, isPaused, dmPanelOpen, composerOpen, scheduleIdleHide]);
+  }, [isFullscreen, miniMode, padMode, isPaused, dmPanelOpen, composerOpen, miniMoreOpen, scheduleIdleHide]);
+
+  useEffect(() => {
+    if (miniMode) {
+      setDmPanelOpen(false);
+      setComposerOpen(false);
+    } else {
+      setMiniMoreOpen(false);
+    }
+  }, [miniMode]);
+
+  useEffect(() => {
+    if (!miniMode) return;
+    const node = containerRef.current;
+    if (!node) return;
+    const updateWidth = () => {
+      const nextW = Math.round(node.clientWidth || window.innerWidth);
+      if (nextW > 0) setMiniWidth(nextW);
+    };
+    updateWidth();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(updateWidth);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [miniMode]);
+
+  useEffect(() => {
+    if (!miniMoreOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (miniMoreRef.current && !miniMoreRef.current.contains(e.target as Node)) {
+        setMiniMoreOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [miniMoreOpen]);
 
   useEffect(() => {
     if (!touchLocked) return;
@@ -1955,7 +2087,14 @@ export function DirectPlayer({
   }, [dmPanelOpen, padMode]);
 
   const isIdleHidden =
-    isFullscreen && controlsIdle && !isPaused && !dmPanelOpen && !composerOpen && !scDrawerOpen;
+    (isFullscreen || miniMode) &&
+    controlsIdle &&
+    !isPaused &&
+    !dmPanelOpen &&
+    !composerOpen &&
+    !scDrawerOpen &&
+    !miniMoreOpen;
+  const miniDensity = resolveMiniControlDensity(miniWidth);
   const canDirectSend = supportsDirectDanmakuSend(platform) && Boolean(sendDanmakuFn);
   const platformName = platform ? PLATFORMS[platform].shortName : '';
   const placeComposer = (composer: React.ReactNode) => padMode
@@ -1988,8 +2127,10 @@ export function DirectPlayer({
     <div
       ref={containerRef}
       className={`direct-player-root ${isPaused ? 'is-paused' : ''} ${isFullscreen ? 'is-fullscreen' : ''} ${
+        miniMode ? 'is-mini-mode' : ''
+      } ${
         isIdleHidden ? 'is-idle' : ''
-      } ${!compactDock && (dmPanelOpen || composerOpen || scDrawerOpen) ? 'dm-menu-open' : ''} ${
+      } ${!compactDock && (dmPanelOpen || composerOpen || scDrawerOpen || miniMoreOpen) ? 'dm-menu-open' : ''} ${
         compactDock ? 'is-compact-dock' : ''
       }`}
       data-pad-controls={padMode ? (padControlsVisible ? 'open' : 'closed') : undefined}
@@ -2013,16 +2154,16 @@ export function DirectPlayer({
         playerHoveredRef.current = false;
       }}
       onMouseMove={() => {
-        if (isFullscreen && !padMode && !touchLocked) wakeControls();
+        if ((isFullscreen || miniMode) && !padMode && !touchLocked) wakeControls();
       }}
       onMouseDown={() => {
-        if (isFullscreen && !padMode && !touchLocked) wakeControls();
+        if ((isFullscreen || miniMode) && !padMode && !touchLocked) wakeControls();
       }}
       onWheel={(e) => {
         if (compactDock || touchLocked || !canControlVolume) return;
-        if (isFullscreen && !padMode && !touchLocked) wakeControls();
+        if ((isFullscreen || miniMode) && !padMode && !touchLocked) wakeControls();
         const target = e.target as HTMLElement | null;
-        if (target?.closest('.dm-style-popover, .danmaku-chat-panel')) return;
+        if (target?.closest('.dm-style-popover, .danmaku-chat-panel, .mini-popover-menu')) return;
         if (Math.abs(e.deltaY) < 4) return;
         e.preventDefault();
         applyVolumeDelta(e.deltaY < 0 ? 0.05 : -0.05);
@@ -2031,6 +2172,12 @@ export function DirectPlayer({
         if (compactDock || touchLocked) return;
         const target = e.target as HTMLElement | null;
         const tag = target?.tagName?.toLowerCase();
+        if (e.key === 'Escape' && miniMoreOpen) {
+          e.stopPropagation();
+          setMiniMoreOpen(false);
+          containerRef.current?.focus();
+          return;
+        }
         if (e.key === 'Escape' && composerOpen) {
           e.stopPropagation();
           setComposerOpen(false);
@@ -2064,7 +2211,7 @@ export function DirectPlayer({
           }
           return;
         }
-        if (e.key === 'Enter' && platform) {
+        if (e.key === 'Enter' && platform && !miniMode) {
           e.preventDefault();
           e.stopPropagation();
           setComposerOpen(true);
@@ -2114,9 +2261,31 @@ export function DirectPlayer({
         }}
         onDoubleClick={(e) => {
           e.stopPropagation();
-          toggleFullscreen();
+          if (miniMode && onExitMiniMode) {
+            onExitMiniMode();
+          } else {
+            toggleFullscreen();
+          }
         }}
       />
+
+      {miniMode &&
+        renderMiniTopBar?.({
+          width: miniWidth,
+          idleHidden: isIdleHidden,
+          onControlsHoverChange: (hovered) => {
+            controlsHoveredRef.current = hovered;
+            if (hovered) {
+              if (idleTimerRef.current !== null) {
+                window.clearTimeout(idleTimerRef.current);
+                idleTimerRef.current = null;
+              }
+              setControlsIdle(false);
+            } else if (miniMode) {
+              scheduleIdleHide();
+            }
+          },
+        })}
 
       {delayFreezeFrame && (
         <img
@@ -2152,7 +2321,11 @@ export function DirectPlayer({
           className={`direct-audio-stage ${isPaused || muted || volume === 0 ? 'is-quiet' : ''}`}
           onDoubleClick={(e) => {
             e.stopPropagation();
-            toggleFullscreen();
+            if (miniMode && onExitMiniMode) {
+              onExitMiniMode();
+            } else {
+              toggleFullscreen();
+            }
           }}
         >
           {(coverUrl && !coverFailed) || (avatarUrl && !avatarFailed) ? (
@@ -2246,6 +2419,7 @@ export function DirectPlayer({
         subscribeSuperChat={superChatSubscribe}
         superChatResyncToken={superChatResyncToken}
         touchLocked={touchLocked}
+        miniMode={miniMode}
         loginHint={padMode ? loginHint : undefined}
         delayQueue={danmakuDelayQueue}
         deliveryRoomKey={deliveryRoomKey}
@@ -2258,6 +2432,7 @@ export function DirectPlayer({
       {!tvMode && (
         <SuperChatPanel
           padMode={padMode}
+          miniMode={miniMode}
           playerRef={containerRef}
           slotIndex={slotIndex}
           platform={platform}
@@ -2417,7 +2592,7 @@ export function DirectPlayer({
         }}
         onMouseLeave={() => {
           controlsHoveredRef.current = false;
-          if (isFullscreen) scheduleIdleHide();
+          if (isFullscreen || miniMode) scheduleIdleHide();
         }}
         onFocus={() => {
           controlsFocusedRef.current = true;
@@ -2430,12 +2605,268 @@ export function DirectPlayer({
         onBlur={(e) => {
           if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
             controlsFocusedRef.current = false;
-            if (isFullscreen) scheduleIdleHide();
+            if (isFullscreen || miniMode) scheduleIdleHide();
           }
         }}
         onClick={(e) => e.stopPropagation()}
         onDoubleClick={(e) => e.stopPropagation()}
       >
+        {miniMode ? (
+          <>
+            <div className="direct-controls-group">
+              <button
+                type="button"
+                className="direct-ctrl-btn"
+                onClick={togglePlayPause}
+                aria-label={isPaused ? '继续播放直播' : '暂停直播'}
+                title={isPaused ? '继续播放直播 (Space)' : '暂停直播 (Space)'}
+              >
+                {isPaused ? (
+                  <Play size={13} fill="currentColor" style={{ marginLeft: 1 }} />
+                ) : (
+                  <Pause size={13} fill="currentColor" />
+                )}
+              </button>
+
+              {miniDensity === 'wide' && (
+                <button
+                  type="button"
+                  className="direct-ctrl-btn"
+                  onClick={onReload}
+                  title="刷新直播流 / 追帧 (R)"
+                >
+                  <RefreshCw size={13} />
+                </button>
+              )}
+
+              <div className="direct-volume-box">
+                <button
+                  type="button"
+                  className="direct-ctrl-btn"
+                  onClick={onToggleMute}
+                  title={muted ? '取消静音 (M)' : '静音 (M)'}
+                >
+                  {muted || volume === 0 ? <VolumeX size={14} /> : <Volume2 size={14} />}
+                </button>
+                {canControlVolume && miniDensity !== 'compact' && (
+                  <input
+                    type="range"
+                    className="direct-volume-slider"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={muted ? 0 : volume}
+                    style={{ '--val': `${Math.round((muted ? 0 : volume) * 100)}%` } as React.CSSProperties}
+                    title={`音量 ${Math.round((muted ? 0 : volume) * 100)}%（滚轮也可微调）`}
+                    onChange={(e) => {
+                      const next = Number(e.target.value);
+                      commitVolumeSmooth(next);
+                      if (next > 0 && muted) {
+                        onToggleMute();
+                      } else if (next === 0 && !muted) {
+                        onToggleMute();
+                      }
+                    }}
+                    onMouseUp={flushPendingVolumeCommit}
+                    onTouchEnd={flushPendingVolumeCommit}
+                    onKeyUp={flushPendingVolumeCommit}
+                  />
+                )}
+              </div>
+            </div>
+
+            <div className="direct-controls-group">
+              {miniDensity === 'medium' && (
+                <button
+                  type="button"
+                  className="direct-ctrl-btn"
+                  onClick={onReload}
+                  title="刷新直播流 / 追帧 (R)"
+                >
+                  <RefreshCw size={13} />
+                </button>
+              )}
+
+              {onToggleDanmaku && (
+                <button
+                  type="button"
+                  className={`direct-ctrl-btn ${danmakuEnabled ? 'dm-active' : ''}`}
+                  onClick={onToggleDanmaku}
+                  title={danmakuEnabled ? '关闭此画面弹幕' : '开启此画面弹幕'}
+                >
+                  {danmakuEnabled ? <MessageSquare size={14} /> : <MessageSquareOff size={14} />}
+                </button>
+              )}
+
+              {miniDensity === 'wide' &&
+                miniQualities &&
+                miniQualities.length > 0 &&
+                onSelectMiniQuality && (
+                  <select
+                    className="mini-quality-select"
+                    value={miniActiveQualityId ?? ''}
+                    onChange={(e) => onSelectMiniQuality(e.target.value)}
+                    title="切换直播画质"
+                  >
+                    {miniQualities.map((q) => (
+                      <option key={q.id} value={q.id}>
+                        {q.label}
+                        {q.locked ? ' (需登录)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+              <div className="mini-more-wrap" ref={miniMoreRef}>
+                <button
+                  type="button"
+                  className={`direct-ctrl-btn ${miniMoreOpen ? 'dm-active' : ''}`}
+                  onClick={() => setMiniMoreOpen((v) => !v)}
+                  title="更多小窗选项"
+                  aria-label="更多小窗选项"
+                  aria-expanded={miniMoreOpen}
+                >
+                  <MoreHorizontal size={14} />
+                </button>
+
+                {miniMoreOpen && (
+                  <div className="mini-popover-menu" role="menu">
+                    {miniSwitchablePanes && miniSwitchablePanes.length > 1 && onSwitchMiniSlot && (
+                      <>
+                        <div className="mini-popover-section">切换已打开画面</div>
+                        {miniSwitchablePanes.map((item) => {
+                          const meta = item.platform ? getChannelPlatformMeta(item.platform) : null;
+                          const active = item.slotIndex === slotIndex;
+                          return (
+                            <button
+                              key={item.slotIndex}
+                              type="button"
+                              role="menuitemradio"
+                              aria-checked={active}
+                              className={`mini-popover-item ${active ? 'is-active' : ''}`}
+                              onClick={() => {
+                                setMiniMoreOpen(false);
+                                onSwitchMiniSlot(item.slotIndex);
+                              }}
+                            >
+                              {meta && <span style={{ color: meta.color }}>{meta.shortName}</span>}
+                              <span className="mini-popover-item-title">{item.title}</span>
+                            </button>
+                          );
+                        })}
+                        <div className="mini-popover-sep" />
+                      </>
+                    )}
+
+                    {miniDensity !== 'wide' &&
+                      miniQualities &&
+                      miniQualities.length > 0 &&
+                      onSelectMiniQuality && (
+                        <>
+                          <div className="mini-popover-section">清晰度</div>
+                          {miniQualities.map((q) => (
+                            <button
+                              key={q.id}
+                              type="button"
+                              role="menuitemradio"
+                              aria-checked={q.id === miniActiveQualityId}
+                              className={`mini-popover-item ${q.id === miniActiveQualityId ? 'is-active' : ''}`}
+                              onClick={() => {
+                                setMiniMoreOpen(false);
+                                onSelectMiniQuality(q.id);
+                              }}
+                            >
+                              <span className="mini-popover-item-title">
+                                {q.label}
+                                {q.locked ? ' (需登录)' : ''}
+                              </span>
+                            </button>
+                          ))}
+                          <div className="mini-popover-sep" />
+                        </>
+                      )}
+
+                    {miniDensity === 'compact' && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="mini-popover-item"
+                        onClick={() => {
+                          setMiniMoreOpen(false);
+                          onReload();
+                        }}
+                      >
+                        <span>刷新直播流</span>
+                      </button>
+                    )}
+
+                    {miniDensity === 'compact' && onToggleMiniAlwaysOnTop && (
+                      <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={miniAlwaysOnTop}
+                        className={`mini-popover-item ${miniAlwaysOnTop ? 'is-active' : ''}`}
+                        onClick={() => {
+                          setMiniMoreOpen(false);
+                          onToggleMiniAlwaysOnTop();
+                        }}
+                      >
+                        <span>{miniAlwaysOnTop ? '取消小窗置顶' : '开启小窗置顶'}</span>
+                      </button>
+                    )}
+
+                    {onToggleFitMode && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="mini-popover-item"
+                        onClick={() => {
+                          setMiniMoreOpen(false);
+                          onToggleFitMode();
+                          showHud(fitMode === 'cover' ? '画面：等比完整' : '画面：铺满去黑边');
+                        }}
+                      >
+                        <span>{fitMode === 'cover' ? '画面：等比完整' : '画面：铺满裁切'}</span>
+                      </button>
+                    )}
+
+                    {onChangeDanmakuMode && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="mini-popover-item"
+                        onClick={() => {
+                          setMiniMoreOpen(false);
+                          onChangeDanmakuMode(danmakuMode === 'scroll' ? 'chat' : 'scroll');
+                        }}
+                      >
+                        <span>{danmakuMode === 'scroll' ? '切至迷你聊天流' : '切至滚动弹幕'}</span>
+                      </button>
+                    )}
+
+                    {onExitMiniMode && (
+                      <>
+                        <div className="mini-popover-sep" />
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="mini-popover-item"
+                          onClick={() => {
+                            setMiniMoreOpen(false);
+                            onExitMiniMode();
+                          }}
+                        >
+                          <span>返回主窗口</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          </>
+        ) : (
+        <>
         <div className="direct-controls-group">
           <button
             type="button"
@@ -2614,6 +3045,21 @@ export function DirectPlayer({
               </div>
             )}
 
+          {!tvMode && !padMode && !compactDock && onEnterMiniMode && (
+            <button
+              type="button"
+              className="direct-ctrl-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onEnterMiniMode();
+              }}
+              title="小窗播放 (P)"
+              aria-label="小窗播放"
+            >
+              <PictureInPicture2 size={14} />
+            </button>
+          )}
+
           <button
             type="button"
             className="direct-ctrl-btn"
@@ -2626,6 +3072,8 @@ export function DirectPlayer({
             {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
           </button>
         </div>
+        </>
+        )}
       </div>}
     </div>
   );

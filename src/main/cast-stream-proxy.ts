@@ -3,6 +3,7 @@ import dns from 'node:dns';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
+import os from 'node:os';
 import { pipeline } from 'node:stream';
 import zlib from 'node:zlib';
 
@@ -215,17 +216,84 @@ export function isPublicUnicastIp(rawIp: string): boolean {
 
 export type LookupAll = (hostname: string) => Promise<Array<{ address: string; family: number }>>;
 
+function isFakeIpBenchmarkIpv4(rawIp: string): boolean {
+  const octets = parseIpv4Octets(rawIp.trim());
+  if (!octets) return false;
+  const [a, b, c, d] = octets;
+  if (a !== 198 || (b !== 18 && b !== 19)) return false;
+  // Exclude RFC 2544 network (198.18.0.0) and broadcast (198.19.255.255) addresses
+  if ((b === 18 && c === 0 && d === 0) || (b === 19 && c === 255 && d === 255)) {
+    return false;
+  }
+  return true;
+}
+
+const LOCAL_BENCHMARK_IFACE_CACHE_TTL_MS = 5_000;
+let cachedLocalBenchmarkIps: { set: Set<string>; expiresAt: number } | null = null;
+
+function getLocalBenchmarkInterfaceIpv4s(): ReadonlySet<string> {
+  const now = Date.now();
+  if (cachedLocalBenchmarkIps && cachedLocalBenchmarkIps.expiresAt > now) {
+    return cachedLocalBenchmarkIps.set;
+  }
+  const set = new Set<string>();
+  try {
+    const ifaces = os.networkInterfaces();
+    for (const entries of Object.values(ifaces)) {
+      if (!entries) continue;
+      for (const entry of entries) {
+        if (entry.family === 'IPv4' && isFakeIpBenchmarkIpv4(entry.address)) {
+          set.add(entry.address);
+        }
+      }
+    }
+  } catch {
+    // Ignore interface enumeration errors
+  }
+  cachedLocalBenchmarkIps = { set, expiresAt: now + LOCAL_BENCHMARK_IFACE_CACHE_TTL_MS };
+  return set;
+}
+
 export function validatePublicDnsRecords(
-  hostname: string, records: Awaited<ReturnType<LookupAll>>, allowLoopbackForTest = false
+  hostname: string,
+  records: Awaited<ReturnType<LookupAll>>,
+  allowLoopbackForTest = false,
+  localInterfaceIps?: ReadonlySet<string>
 ): { address: string; family: 4 | 6 } {
   if (!records || records.length === 0) {
     throw new Error(`DNS lookup returned no addresses for ${hostname}`);
   }
-  for (const { address } of records) {
-    if (!isPublicUnicastIp(address) && !(allowLoopbackForTest && isLoopbackIp(address))) {
-      throw new Error(`Blocked private/loopback DNS resolution (${address}) for ${hostname}`);
+  let hasPublicIpv4 = false;
+  let hasFakeIpIpv4 = false;
+  let localBenchIps: ReadonlySet<string> | undefined = localInterfaceIps;
+
+  for (const record of records) {
+    const { address, family } = record;
+    if (isPublicUnicastIp(address)) {
+      if (family === 4 || parseIpv4Octets(address.trim()) !== null) {
+        hasPublicIpv4 = true;
+      }
+      continue;
     }
+    if (allowLoopbackForTest && isLoopbackIp(address)) {
+      continue;
+    }
+    // Allow RFC 2544 198.18.0.0/15 TUN Fake-IP DNS records (e.g. Clash/Mihomo/sing-box/OpenClash)
+    // while blocking literal IP URLs (still rejected by isPublicUnicastIp) and local TUN gateway IPs.
+    if (family === 4 && isFakeIpBenchmarkIpv4(address)) {
+      localBenchIps ??= getLocalBenchmarkInterfaceIpv4s();
+      if (!localBenchIps.has(address.trim())) {
+        hasFakeIpIpv4 = true;
+        continue;
+      }
+    }
+    throw new Error(`Blocked private/loopback DNS resolution (${address}) for ${hostname}`);
   }
+
+  if (hasFakeIpIpv4 && hasPublicIpv4) {
+    throw new Error(`Blocked mixed Fake-IP and public IPv4 DNS resolution for ${hostname}`);
+  }
+
   const primary = records.find((record) => record.family === 4) ?? records[0];
   return { address: primary.address, family: primary.family === 6 ? 6 : 4 };
 }

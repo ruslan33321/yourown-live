@@ -13,6 +13,7 @@ import {
   Minimize2,
   Monitor,
   MonitorPlay,
+  PictureInPicture2,
   Plus,
   PowerOff,
   RefreshCw,
@@ -71,6 +72,7 @@ import {
 } from '../../shared/room-playback-delay';
 import { watchStatsTracker } from '../watch-stats-tracker';
 import { DirectPlayer } from './DirectPlayer';
+import { MiniWindowControls, type MiniSwitchablePaneItem } from './MiniWindowControls';
 
 // Singleton O(1) danmaku status dispatcher (1 IPC listener total across all 4 panes)
 const slotStatusListeners = new Map<number, (ev: DanmakuStatusEvent) => void>();
@@ -332,6 +334,17 @@ interface LivePaneProps {
   isMaximized: boolean;
   canMaximize: boolean;
   isHiddenByMaximize: boolean;
+  isMiniTarget?: boolean;
+  isHiddenByMini?: boolean;
+  miniAlwaysOnTop?: boolean;
+  miniVolumeOverride?: number | null;
+  miniSwitchablePanes?: ReadonlyArray<MiniSwitchablePaneItem>;
+  onEnterMiniMode?: (slotIndex: number) => void;
+  onExitMiniMode?: () => void;
+  onToggleMiniAlwaysOnTop?: () => void;
+  onSwitchMiniSlot?: (slotIndex: number) => void;
+  onMiniToggleMute?: () => void;
+  onMiniChangeVolume?: (volume: number) => void;
   isObscured?: boolean;
   /** 该分屏在当前布局下的可视矩形；null 表示不可见（保持挂载但隐藏并停流）。 */
 
@@ -431,6 +444,17 @@ export const LivePane = memo(function LivePane({
   isMaximized,
   canMaximize,
   isHiddenByMaximize,
+  isMiniTarget = false,
+  isHiddenByMini = false,
+  miniAlwaysOnTop = true,
+  miniVolumeOverride = null,
+  miniSwitchablePanes,
+  onEnterMiniMode,
+  onExitMiniMode,
+  onToggleMiniAlwaysOnTop,
+  onSwitchMiniSlot,
+  onMiniToggleMute,
+  onMiniChangeVolume,
   isObscured = false,
   bossHidden = false,
   isPlayerFullscreen,
@@ -581,12 +605,12 @@ export const LivePane = memo(function LivePane({
     hideGiftEffects,
     danmakuEnabled: localDanmakuOn,
   };
-  const paneVolume = pane.volume ?? 1;
+  const paneVolume = isMiniTarget && typeof miniVolumeOverride === 'number' ? miniVolumeOverride : (pane.volume ?? 1);
   const paneFitMode: VideoFitMode = pane.fitMode ?? 'contain';
   const webUaMode: WebUserAgentMode = pane.webUserAgentMode ?? 'desktop';
   const webZoomSetting = pane.webZoom ?? 'auto';
   const isWebPane = Boolean(pane.url && pane.platform === 'web');
-  const compactDock = stageRole === 'dock' && !isMaximized && !isPlayerFullscreen;
+  const compactDock = stageRole === 'dock' && !isMaximized && !isPlayerFullscreen && !isMiniTarget;
   const isDockInteractiveSwitch = compactDock && Boolean(pane.url);
 
   const platformMeta = pane.platform ? getChannelPlatformMeta(pane.platform) : null;
@@ -803,7 +827,7 @@ export const LivePane = memo(function LivePane({
       category: directStreamMatchesTarget ? directStream?.category : undefined,
       url: trackedTarget.url,
       unmuted: !effectiveMuted,
-      solo: isSolo || !canMaximize,
+      solo: isMiniTarget || isSolo || !canMaximize,
     });
   };
 
@@ -811,6 +835,7 @@ export const LivePane = memo(function LivePane({
     syncWatchTrackerRef.current();
   }, [
     isWebPane,
+    isMiniTarget,
     isObscured,
     bossHidden,
     hiddenSuspended,
@@ -2467,6 +2492,10 @@ export const LivePane = memo(function LivePane({
     </div>
   );
 
+  const hasDirectMiniVideo = Boolean(
+    pane.url && useDirectStream && directStream?.ok && !directPlayError && !isCastSuspended
+  );
+
   return (
     <div
       ref={paneWrapperRef}
@@ -2474,6 +2503,8 @@ export const LivePane = memo(function LivePane({
         isWebPane ? 'is-web-pane' : ''
       } ${dragOver ? 'drag-over' : ''} ${isMaximized ? 'is-maximized' : ''} ${
         isHiddenByMaximize ? 'is-hidden-by-max' : ''
+      } ${isMiniTarget ? 'is-mini-target' : ''} ${
+        isHiddenByMini ? 'is-hidden-by-mini' : ''
       } ${isPlayerFullscreen ? 'is-player-fullscreen' : ''} ${stageRole ? `is-stage-${stageRole}` : ''}`}
       data-pane-slot={pane.slotIndex}
       style={compactDock && stageDockColumn ? { gridColumn: stageDockColumn } : undefined}
@@ -2485,6 +2516,23 @@ export const LivePane = memo(function LivePane({
       onDragLeave={() => setDragOver(false)}
       onDrop={handleDrop}
     >
+      {isMiniTarget && !hasDirectMiniVideo && onExitMiniMode && onToggleMiniAlwaysOnTop && (
+        <MiniWindowControls
+          variant="web"
+          width={paneWidth || (typeof window !== 'undefined' ? window.innerWidth : 480)}
+          title={pane.title}
+          platform={pane.platform}
+          alwaysOnTop={miniAlwaysOnTop}
+          muted={effectiveMuted}
+          switchablePanes={miniSwitchablePanes}
+          currentSlotIndex={pane.slotIndex}
+          onExitMiniMode={onExitMiniMode}
+          onToggleAlwaysOnTop={onToggleMiniAlwaysOnTop}
+          onToggleMute={() => (onMiniToggleMute ? onMiniToggleMute() : onToggleMute(pane.slotIndex))}
+          onReload={handleReload}
+          onSwitchSlot={onSwitchMiniSlot}
+        />
+      )}
       {isWebPane ? (
         <div
           className={`pane-toolbar web-docked-bar ${compactWebBar ? 'is-compact' : ''} ${
@@ -2688,6 +2736,17 @@ export const LivePane = memo(function LivePane({
             >
               {effectiveMuted ? <VolumeX size={12} /> : <Volume2 size={12} />}
             </button>
+
+            {onEnterMiniMode && !isMiniTarget && (
+              <button
+                className="pane-btn web-icon-btn"
+                onClick={() => onEnterMiniMode(pane.slotIndex)}
+                title="小窗播放 (P)"
+                aria-label="小窗播放"
+              >
+                <PictureInPicture2 size={12} />
+              </button>
+            )}
 
             {canMaximize && (
               <button
@@ -3052,6 +3111,17 @@ export const LivePane = memo(function LivePane({
                   </button>
                 )}
 
+                {onEnterMiniMode && !isMiniTarget && !isCastSuspended && (
+                  <button
+                    className="pane-btn stage-dock-control"
+                    onClick={() => onEnterMiniMode(pane.slotIndex)}
+                    title="小窗播放 (P)"
+                    aria-label="小窗播放"
+                  >
+                    <PictureInPicture2 size={12} />
+                  </button>
+                )}
+
                 {canMaximize && (
                   <button
                     className={`pane-btn stage-dock-control ${isMaximized ? 'solo-active' : ''}`}
@@ -3137,7 +3207,7 @@ export const LivePane = memo(function LivePane({
               volumeNormalize={volumeNormalize}
               fitMode={paneFitMode}
               isObscured={isObscured}
-              isPriorityPane={isActive || isMaximized || isPlayerFullscreen || !canMaximize}
+              isPriorityPane={isMiniTarget || isActive || isMaximized || isPlayerFullscreen || !canMaximize}
               suspended={Boolean(hiddenSuspended || isCastSuspended)}
               reloadToken={directStreamSeq}
               fallbackResetToken={fallbackResetSeq}
@@ -3162,7 +3232,11 @@ export const LivePane = memo(function LivePane({
                   );
                 }
               }}
-              onChangeVolume={(vol) => onUpdatePanePrefs(pane.slotIndex, { volume: vol })}
+              onChangeVolume={(vol) =>
+                isMiniTarget && onMiniChangeVolume
+                  ? onMiniChangeVolume(vol)
+                  : onUpdatePanePrefs(pane.slotIndex, { volume: vol })
+              }
               onToggleFitMode={() =>
                 onUpdatePanePrefs(pane.slotIndex, {
                   fitMode: paneFitMode === 'contain' ? 'cover' : 'contain',
@@ -3178,10 +3252,46 @@ export const LivePane = memo(function LivePane({
               onChangeDanmakuMode={onChangeDanmakuMode}
               onChangeDanmakuBlockKeywords={onChangeDanmakuBlockKeywords}
               onChangeDanmakuShowSuperChat={onChangeDanmakuShowSuperChat}
-              onToggleMute={() => onToggleMute(pane.slotIndex)}
+              onToggleMute={() =>
+                isMiniTarget && onMiniToggleMute
+                  ? onMiniToggleMute()
+                  : onToggleMute(pane.slotIndex)
+              }
               onReload={handleReload}
               isFullscreen={isPlayerFullscreen}
               onToggleFullscreen={() => onToggleFullscreen(pane.slotIndex)}
+              miniMode={isMiniTarget}
+              miniAlwaysOnTop={miniAlwaysOnTop}
+              miniSwitchablePanes={miniSwitchablePanes}
+              miniQualities={streamOptions.qualities}
+              miniActiveQualityId={activeQualityValue}
+              renderMiniTopBar={
+                isMiniTarget && onExitMiniMode && onToggleMiniAlwaysOnTop
+                  ? ({ width, idleHidden, onControlsHoverChange }) => (
+                      <MiniWindowControls
+                        variant="direct"
+                        width={width}
+                        title={pane.title || directStream.anchorName || directStream.title || `画面 ${pane.slotIndex + 1}`}
+                        platform={parsedTarget?.platform ?? pane.platform}
+                        alwaysOnTop={miniAlwaysOnTop}
+                        idleHidden={idleHidden}
+                        currentSlotIndex={pane.slotIndex}
+                        onExitMiniMode={onExitMiniMode}
+                        onToggleAlwaysOnTop={onToggleMiniAlwaysOnTop}
+                        onControlsHoverChange={onControlsHoverChange}
+                      />
+                    )
+                  : undefined
+              }
+              onEnterMiniMode={
+                onEnterMiniMode && !isCastSuspended
+                  ? () => onEnterMiniMode(pane.slotIndex)
+                  : undefined
+              }
+              onExitMiniMode={onExitMiniMode}
+              onToggleMiniAlwaysOnTop={onToggleMiniAlwaysOnTop}
+              onSwitchMiniSlot={onSwitchMiniSlot}
+              onSelectMiniQuality={handleSelectQuality}
               onFlvFallback={() => {
                 // Swapping quality mid-take changes the stream url underneath
                 // the recorder; the user picked the current quality, so keep
@@ -3399,6 +3509,16 @@ export const LivePane = memo(function LivePane({
                     <MonitorPlay size={12} />
                     <span>恢复本机同看</span>
                   </button>
+                  {isMiniTarget && onExitMiniMode && (
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      onClick={onExitMiniMode}
+                    >
+                      <PictureInPicture2 size={12} />
+                      <span>返回主窗口</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="icon-btn"
@@ -3529,6 +3649,16 @@ export const LivePane = memo(function LivePane({
                     <MonitorPlay size={12} />
                     <span>恢复本机同看</span>
                   </button>
+                  {isMiniTarget && onExitMiniMode && (
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      onClick={onExitMiniMode}
+                    >
+                      <PictureInPicture2 size={12} />
+                      <span>返回主窗口</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="icon-btn"
