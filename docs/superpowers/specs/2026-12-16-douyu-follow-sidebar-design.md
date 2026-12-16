@@ -39,6 +39,11 @@
 | 交互 | 点主播 → 原生直播间打开，不入本地库 |
 | 读写 | 只读；改关注、分组去斗鱼网页 |
 | 数据来源 | 斗鱼关注页自身用的几个接口，借助应用已登录的斗鱼 Cookie |
+| 搜索 | 不另加输入框，复用侧栏顶部搜索框，同时过滤本地收藏与本块 |
+| 初始状态 | 块默认展开（之后记 localStorage）；分组默认全部收起，点开才拉成员 |
+| 未登录 | 块仍占位显示「登录斗鱼后查看关注列表」+ 现有登录按钮 |
+| 最近访问 | 只显示第一页；接口给出翻页信息才出「加载更多」，不主动全拉 |
+| 刷新 | 块标题行自带刷新 + 60s 缓存 + 展开/登录变化自动拉；不并入侧栏「刷新开播状态」 |
 
 ## 4. 现状与约束
 
@@ -134,7 +139,8 @@ export interface DouyuFollowOverview {
 - 分组：默认只显示分组名 + 人数；点击某组展开时才调 `getDouyuFollowGroup(gid)` 并缓存到本地 state。
 - 最近访问：默认第一页；如果接口返回的总数/下一页信号表明还有更多，底部显示「加载更多」调 page+1；接口若不给分页信息，则不显示该按钮。
 - 块默认展开（便于首次发现），但折叠/展开状态写入 localStorage 后以用户上次选择为准；面板未展开或斗鱼未登录时不发请求。
-- 每项显示：开播圆点（沿用现有 `.live-dot` 风格）+ 昵称；有 roomTitle 则 `title` 提示；搜索框文本做本地过滤（`searchStreamers`）。
+- 每项显示：开播圆点（沿用现有 `.live-dot` 风格）+ 昵称；有 roomTitle 则 `title` 提示；接收 Sidebar 传入的 `searchQuery`，在块内三段做本地过滤（`searchStreamers`）。
+- 公开 props：`{ loggedIn: boolean; searchQuery: string; onLogin: () => void; onOpenStreamer: (item: DouyuFollowStreamer) => void }`。
 - 点击项：调 prop `onOpenStreamer(item)`，组件不关心怎么开。
 - 出错：块内一行短文案 + 「重试」按钮，不弹窗、不影响本地列表。
 - 折叠状态存 `localStorage: yourownlive:douyu-follow-open`（像浮钮那样，不进 `PersistedState`，避免状态迁移）。
@@ -172,7 +178,6 @@ openUnbookmarkedStreamerSmart({
 ## 7. 实现时留给实现者的
 
 - 具体字段名（`room_id` / `nickname` / `room_name` / `show_status` / `avatar` 等）以实测响应为准；归一化函数是新旧字段名都试的字典式取值。
-- 是否把「斗鱼关注」块里的主播也接进侧栏搜索框（默认只过滤块内，不动全局搜索）。
 - 视觉细节（间距、圆点大小、折叠箭头图标）。
 
 ## 8. 实现前必须实测的风险点
