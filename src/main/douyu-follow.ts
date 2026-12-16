@@ -5,6 +5,7 @@
  * 不拉全量关注。Cookie 由主进程从持久化会话读取后注入；HTTP 走 requestRestrictedHttp。
  * 进程内 60s 缓存，Cookie 变了自动失效。
  */
+import { createHash } from 'node:crypto';
 import {
   isDouyuFollowCacheFresh,
   normalizeGroupList,
@@ -60,9 +61,14 @@ export interface DouyuFollowService {
 type EnvelopeFetch = { ok: true; raw: unknown } | { ok: false; notLoggedIn: boolean };
 
 interface CacheEntry<T> {
-  cookie: string;
+  /** Cookie 的 SHA-256 指纹，只用于判断账号是否切换；不保留明文 Cookie。 */
+  cookieFingerprint: string;
   fetchedAt: number;
   value: T;
+}
+
+function fingerprintCookie(cookie: string): string {
+  return createHash('sha256').update(cookie).digest('hex');
 }
 
 function loggedOutOverview(): DouyuFollowOverview {
@@ -129,10 +135,11 @@ export function createDouyuFollowService(deps: DouyuFollowDeps): DouyuFollowServ
     const cookie = await readCookie();
     if (!cookie) return loggedOutOverview();
     const now = deps.now();
+    const cookieFingerprint = fingerprintCookie(cookie);
     if (
       !force &&
       overviewCache &&
-      overviewCache.cookie === cookie &&
+      overviewCache.cookieFingerprint === cookieFingerprint &&
       isDouyuFollowCacheFresh(overviewCache.fetchedAt, now)
     ) {
       return overviewCache.value;
@@ -168,7 +175,7 @@ export function createDouyuFollowService(deps: DouyuFollowDeps): DouyuFollowServ
       recent: recentResult.recent,
       recentHasMore: recentResult.hasMore,
     };
-    overviewCache = { cookie, fetchedAt: deps.now(), value };
+    overviewCache = { cookieFingerprint, fetchedAt: deps.now(), value };
     return value;
   }
 
@@ -180,9 +187,14 @@ export function createDouyuFollowService(deps: DouyuFollowDeps): DouyuFollowServ
     }
     const cookie = await readCookie();
     if (!cookie) return { ok: false, loggedIn: false, members: [], hasMore: false };
+    const cookieFingerprint = fingerprintCookie(cookie);
     const cacheKey = `group:${cleanGid}:${pageNumber}`;
     const cached = pageCache.get(cacheKey) as CacheEntry<DouyuFollowGroupResult> | undefined;
-    if (cached && cached.cookie === cookie && isDouyuFollowCacheFresh(cached.fetchedAt, deps.now())) {
+    if (
+      cached &&
+      cached.cookieFingerprint === cookieFingerprint &&
+      isDouyuFollowCacheFresh(cached.fetchedAt, deps.now())
+    ) {
       return cached.value;
     }
     const body = new URLSearchParams({
@@ -203,7 +215,7 @@ export function createDouyuFollowService(deps: DouyuFollowDeps): DouyuFollowServ
       members: normalized.members,
       hasMore: normalized.hasMore,
     };
-    pageCache.set(cacheKey, { cookie, fetchedAt: deps.now(), value });
+    pageCache.set(cacheKey, { cookieFingerprint, fetchedAt: deps.now(), value });
     return value;
   }
 
@@ -211,9 +223,14 @@ export function createDouyuFollowService(deps: DouyuFollowDeps): DouyuFollowServ
     const pageNumber = normalizePage(page);
     const cookie = await readCookie();
     if (!cookie) return { ok: false, loggedIn: false, recent: [], hasMore: false };
+    const cookieFingerprint = fingerprintCookie(cookie);
     const cacheKey = `recent:${pageNumber}`;
     const cached = pageCache.get(cacheKey) as CacheEntry<DouyuFollowRecentResult> | undefined;
-    if (cached && cached.cookie === cookie && isDouyuFollowCacheFresh(cached.fetchedAt, deps.now())) {
+    if (
+      cached &&
+      cached.cookieFingerprint === cookieFingerprint &&
+      isDouyuFollowCacheFresh(cached.fetchedAt, deps.now())
+    ) {
       return cached.value;
     }
     const url = `${DOUYU_FOLLOW_ENDPOINTS.recentVisits}?cid1=0&page=${pageNumber}`;
@@ -229,7 +246,7 @@ export function createDouyuFollowService(deps: DouyuFollowDeps): DouyuFollowServ
       recent: normalized.recent,
       hasMore: normalized.hasMore,
     };
-    pageCache.set(cacheKey, { cookie, fetchedAt: deps.now(), value });
+    pageCache.set(cacheKey, { cookieFingerprint, fetchedAt: deps.now(), value });
     return value;
   }
 

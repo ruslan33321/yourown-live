@@ -2,15 +2,18 @@
  * 真实 Electron + CDP 验证侧栏「本地收藏 / 斗鱼关注」切换与面板。
  *
  * 用法：
- *   node scripts/test-douyu-follow-ui.mjs [--auth] [--auth-profile <dir>]
+ *   node scripts/test-douyu-follow-ui.mjs [--auth | --attach] [--auth-profile <dir>]
  *
  * 默认用全新 profile 验证未登录态：
  *   1. 默认选中「本地收藏」，.channel-list 可见、.douyu-follow-panel 不存在
  *   2. 点「斗鱼关注」→ .douyu-follow-panel 出现，未登录占位文案、无错误行
  *   3. 点回「本地收藏」→ .channel-list 恢复
  *
+ * --attach：直接附着到正在运行、已带 --remote-debugging-port=9334 的应用，
+ * 不复制 profile、不另起进程（推荐：登录后直接验证）。注意会真实点开一条主播。
+ *
  * --auth：把本机默认 profile（默认 ~/Library/Application Support/yourown-live）
- * 复制到 /tmp 下再启动，验证已登录态：
+ * 复制到临时目录下再启动，验证已登录态（副本含 Cookie，用完请自行清理）：
  *   - 点「斗鱼关注」后出现三段标题之一或登录提示
  *   - 若已登录且有主播：点第一条主播 → 出现 douyu 未收藏分屏（channelId 为空），
  *     本地收藏 channels 数量不变
@@ -216,7 +219,11 @@ async function runAuthed() {
   }
   const copyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yourown-live-douyu-follow-auth-'));
   fs.cpSync(authProfileSrc, copyDir, { recursive: true });
-  await withApp(copyDir, async (cdp) => {
+  await withApp(copyDir, verifyAuthed);
+}
+
+async function verifyAuthed(cdp) {
+  {
     const before = await evaluate(
       cdp,
       `window.livehub.loadState().then((s) => JSON.stringify({
@@ -281,12 +288,28 @@ async function runAuthed() {
     check('点主播打开了一个斗鱼分屏', Boolean(douyuPane), JSON.stringify(after.panes));
     check('该分屏未写入本地收藏（channelId 为空）', Boolean(douyuPane) && !douyuPane.channelId);
     check('本地收藏数量未变化', after.channels === before.channels, `${before.channels} -> ${after.channels}`);
-  });
+  }
+}
+
+async function runAttached() {
+  log('== 已登录态（附着到正在运行的应用）==');
+  const wsUrl = await waitForHostTarget(10_000);
+  const cdp = await connect(wsUrl);
+  try {
+    await cdp.send('Runtime.enable');
+    await waitUntil(cdp, `!!document.querySelector('.sidebar')`, 5000);
+    await sleep(300);
+    await verifyAuthed(cdp);
+  } finally {
+    cdp.close();
+  }
 }
 
 (async () => {
   try {
-    if (useAuth) {
+    if (args.includes('--attach')) {
+      await runAttached();
+    } else if (useAuth) {
       await runAuthed();
     } else {
       await runLoggedOut();

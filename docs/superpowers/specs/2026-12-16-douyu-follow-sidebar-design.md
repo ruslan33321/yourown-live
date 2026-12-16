@@ -194,7 +194,7 @@ openUnbookmarkedStreamerSmart({
 
 已用 `scripts/test-douyu-follow-ui.mjs` 在真实 Electron + CDP 中验证：
 - **未登录态（全新 profile）**：默认选中「本地收藏」且本地列表可见；点「斗鱼关注」后本地列表隐藏、面板出现「登录斗鱼后查看关注列表 + 登录斗鱼」、无错误行；点回「本地收藏」恢复。全部通过。
-- **已登录态**：本机两个 Electron profile（`yourown-live`、`Electron`）都未登录斗鱼，CDP 脚本走到登录占位即 SKIP。**四个接口带真实 Cookie 的响应结构尚未实测**；用户登录斗鱼后执行 `node scripts/test-douyu-follow-ui.mjs --auth` 即可验证三段数据与原生分屏打开。
+- **已登录态**：本机两个 Electron profile（`yourown-live`、`Electron`）都未登录斗鱼，CDP 脚本走到登录占位即 SKIP。**四个接口带真实 Cookie 的响应结构尚未实测**；用户登录斗鱼后执行 `node scripts/test-douyu-follow-ui.mjs --attach`（附着到运行中带 9334 调试端口的应用，不复制 profile）即可验证三段数据与原生分屏打开。
 
 仍待登录后确认的风险点：
 1. **接口字段与参数**：四个接口的实际字段（`room_id` / `nickname` / `room_name` / `show_status` 等）按候选键字典归一化；若实测字段不在候选里，补进 `src/shared/douyu-follow.ts` 的候选数组并加测试。`listwithspecial` 的 `data` 按字符串/对象两种都兼容；`rid=0` 是否返回全部分组待确认；是否缺公共参数/sign 待确认。
