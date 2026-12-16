@@ -190,11 +190,15 @@ openUnbookmarkedStreamerSmart({
 - 具体字段名（`room_id` / `nickname` / `room_name` / `show_status` / `avatar` 等）以实测响应为准；归一化函数是新旧字段名都试的字典式取值。
 - 视觉细节（间距、圆点大小、折叠箭头图标）。
 
-## 8. 实现前必须实测的风险点
+## 8. 实测与风险点（2026-12-16 更新）
 
-1. **接口是否真的可用**：用已登录的 `persist:livehub` 会话 Cookie 请求四个接口，确认返回字段、`listwithspecial` 的 `data` 是否字符串、`visitMoreList` 的字段结构；以及是否需要额外 `sign`/`v` 等参数（页面脚本直接用 `httpClient` 带全局公共参数，若缺参数接口拒绝，需要把缺口摸出来并决定是否补）。
-2. **rid 参数**：`listwithspecial` 的 `rid` 传 `0` 是否返回全部分组（页面里默认 `roomId: 0`）。
-3. **分组内分页**：`limit: 120` 是否被服务端接受，超出时 `hasMore` 怎么判。
-4. **登录态识别**：`computeAuthStatus()` 的 `loggedIn` 判定（存在 acf_auth 等 Cookie）是否与关注接口的鉴权一致；接口返回「未登录」时按未登录展示登录入口。
-5. **开播状态**：接口返回的 `show_status` 取值（1 直播中 / 0 未开播 / 2 回放）要与现有 `LiveRoomStatus` 区分开，仅作本块内展示用。
-6. **限流**：频繁刷新/展开是否会被斗鱼限流；靠 60s 缓存 + 手动刷新规避。
+已用 `scripts/test-douyu-follow-ui.mjs` 在真实 Electron + CDP 中验证：
+- **未登录态（全新 profile）**：默认选中「本地收藏」且本地列表可见；点「斗鱼关注」后本地列表隐藏、面板出现「登录斗鱼后查看关注列表 + 登录斗鱼」、无错误行；点回「本地收藏」恢复。全部通过。
+- **已登录态**：本机两个 Electron profile（`yourown-live`、`Electron`）都未登录斗鱼，CDP 脚本走到登录占位即 SKIP。**四个接口带真实 Cookie 的响应结构尚未实测**；用户登录斗鱼后执行 `node scripts/test-douyu-follow-ui.mjs --auth` 即可验证三段数据与原生分屏打开。
+
+仍待登录后确认的风险点：
+1. **接口字段与参数**：四个接口的实际字段（`room_id` / `nickname` / `room_name` / `show_status` 等）按候选键字典归一化；若实测字段不在候选里，补进 `src/shared/douyu-follow.ts` 的候选数组并加测试。`listwithspecial` 的 `data` 按字符串/对象两种都兼容；`rid=0` 是否返回全部分组待确认；是否缺公共参数/sign 待确认。
+2. **最近访问分页**：`visitedMoreList?cid1=0&page=N` 的 `has_more`/总数信号是否返回；没有时页面不显示「加载更多」。
+3. **登录态识别**：Cookie 存在但被接口判未登录（`error/code=-1` 或 msg 含未登录）时按未登录展示，已由单测覆盖。
+4. **开播状态**：`show_status` 仅 `'1'` 算开播，只作本块展示。
+5. **限流**：靠 60s 内存缓存 + 手动刷新规避；频繁刷新若被限流，表现为固定错误文案 + 重试。
