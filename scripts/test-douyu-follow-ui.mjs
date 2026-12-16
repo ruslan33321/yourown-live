@@ -219,6 +219,7 @@ async function runAuthed() {
   }
   const copyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yourown-live-douyu-follow-auth-'));
   fs.cpSync(authProfileSrc, copyDir, { recursive: true });
+  log('注意：复制的 profile 含登录 Cookie，路径：', copyDir, '—— 测试完请手动删除该临时目录');
   await withApp(copyDir, verifyAuthed);
 }
 

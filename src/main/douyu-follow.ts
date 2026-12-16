@@ -7,6 +7,7 @@
  */
 import { createHash } from 'node:crypto';
 import {
+  DOUYU_FOLLOW_ERROR,
   isDouyuFollowCacheFresh,
   normalizeGroupList,
   normalizeGroupMembers,
@@ -18,7 +19,7 @@ import {
   type DouyuFollowRecentResult,
 } from '../shared/douyu-follow';
 
-export const DOUYU_FOLLOW_ERROR = '斗鱼关注加载失败，请稍后重试';
+export { DOUYU_FOLLOW_ERROR };
 
 export const DOUYU_FOLLOW_ENDPOINTS = {
   special: 'https://www.douyu.com/wgapi/livenc/liveweb/follow/special',
@@ -103,6 +104,21 @@ export function createDouyuFollowService(deps: DouyuFollowDeps): DouyuFollowServ
     }
   }
 
+  function readPageCache<T extends DouyuFollowGroupResult | DouyuFollowRecentResult>(
+    cacheKey: string,
+    cookieFingerprint: string
+  ): T | null {
+    const cached = pageCache.get(cacheKey) as CacheEntry<T> | undefined;
+    if (
+      cached &&
+      cached.cookieFingerprint === cookieFingerprint &&
+      isDouyuFollowCacheFresh(cached.fetchedAt, deps.now())
+    ) {
+      return cached.value;
+    }
+    return null;
+  }
+
   async function requestEnvelope(
     cookie: string,
     url: string,
@@ -133,7 +149,10 @@ export function createDouyuFollowService(deps: DouyuFollowDeps): DouyuFollowServ
 
   async function getOverview(force = false): Promise<DouyuFollowOverview> {
     const cookie = await readCookie();
-    if (!cookie) return loggedOutOverview();
+    if (!cookie) {
+      overviewCache = null;
+      return loggedOutOverview();
+    }
     const now = deps.now();
     const cookieFingerprint = fingerprintCookie(cookie);
     if (
@@ -151,8 +170,12 @@ export function createDouyuFollowService(deps: DouyuFollowDeps): DouyuFollowServ
       requestEnvelope(cookie, `${DOUYU_FOLLOW_ENDPOINTS.recentVisits}?cid1=0&page=1`, 'GET'),
     ]);
     const results = [specialRes, groupRes, recentRes];
-    if (results.some((r) => !r.ok && r.notLoggedIn)) return loggedOutOverview();
+    if (results.some((r) => !r.ok && r.notLoggedIn)) {
+      overviewCache = null;
+      return loggedOutOverview();
+    }
     if (results.some((r) => !r.ok)) {
+      overviewCache = null;
       return {
         ok: false,
         loggedIn: true,
@@ -189,14 +212,8 @@ export function createDouyuFollowService(deps: DouyuFollowDeps): DouyuFollowServ
     if (!cookie) return { ok: false, loggedIn: false, members: [], hasMore: false };
     const cookieFingerprint = fingerprintCookie(cookie);
     const cacheKey = `group:${cleanGid}:${pageNumber}`;
-    const cached = pageCache.get(cacheKey) as CacheEntry<DouyuFollowGroupResult> | undefined;
-    if (
-      cached &&
-      cached.cookieFingerprint === cookieFingerprint &&
-      isDouyuFollowCacheFresh(cached.fetchedAt, deps.now())
-    ) {
-      return cached.value;
-    }
+    const cached = readPageCache<DouyuFollowGroupResult>(cacheKey, cookieFingerprint);
+    if (cached) return cached;
     const body = new URLSearchParams({
       gid: cleanGid,
       offset: String(GROUP_PAGE_SIZE * (pageNumber - 1)),
@@ -225,14 +242,8 @@ export function createDouyuFollowService(deps: DouyuFollowDeps): DouyuFollowServ
     if (!cookie) return { ok: false, loggedIn: false, recent: [], hasMore: false };
     const cookieFingerprint = fingerprintCookie(cookie);
     const cacheKey = `recent:${pageNumber}`;
-    const cached = pageCache.get(cacheKey) as CacheEntry<DouyuFollowRecentResult> | undefined;
-    if (
-      cached &&
-      cached.cookieFingerprint === cookieFingerprint &&
-      isDouyuFollowCacheFresh(cached.fetchedAt, deps.now())
-    ) {
-      return cached.value;
-    }
+    const cached = readPageCache<DouyuFollowRecentResult>(cacheKey, cookieFingerprint);
+    if (cached) return cached;
     const url = `${DOUYU_FOLLOW_ENDPOINTS.recentVisits}?cid1=0&page=${pageNumber}`;
     const res = await requestEnvelope(cookie, url, 'GET');
     if (!res.ok) {

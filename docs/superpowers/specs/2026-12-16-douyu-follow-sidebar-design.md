@@ -42,7 +42,7 @@
 | 搜索 | 不另加输入框，复用侧栏顶部搜索框，过滤当前选中的那一块 |
 | 初始状态 | 每次打开侧栏默认选中「本地收藏」；斗鱼关注内分组默认全部收起，点开才拉成员 |
 | 未登录 | 块仍占位显示「登录斗鱼后查看关注列表」+ 现有登录按钮 |
-| 最近访问 | 只显示第一页；接口给出翻页信息才出「加载更多」，不主动全拉 |
+| 最近访问 | 只显示第一页；接口给出翻页信息才出「加载更多」，不主动全拉；首屏默认展示前 30 条，「展开更多」每次 +30，搜索时不截断 |
 | 刷新 | 斗鱼关注视图标题行自带刷新 + 60s 缓存 + 切到该视图/登录变化时自动拉；不并入侧栏「刷新开播状态」 |
 | 其他平台 | 本期只做斗鱼；切换条按「项数组」实现，后续接虎牙/B站/抖音/小红书只需加项与各自 service |
 
@@ -65,11 +65,11 @@
 | 数据 | 方法 / 路径 | 参数 |
 | --- | --- | --- |
 | 特别关注 | `GET /wgapi/livenc/liveweb/follow/special` | 无 |
-| 分组列表 | `POST /wgapi/livenc/liveweb/followgroup/listwithspecial` | 表单 `rid=0` |
+| 分组列表 | `POST /wgapi/livenc/liveweb/followgroup/list` | 表单 `{}` |
 | 分组内主播 | `POST /wgapi/livenc/liveweb/follow/listbygroup` | 表单 `gid`, `offset`（=120×(page-1)）, `sort`, `limit=120` |
 | 最近访问 | `GET /wgapi/livenc/liveweb/visitedMoreList` | `cid1=0`, `page=1` |
 
-注意：`listwithspecial` 的 `data` 在页面脚本里是用 `GSON.parse` 二次解析的字符串（`data: "{\"list\":[...],\"special_count\":...}"`），其它接口可能是对象或数组；归一化函数两种都兼容。
+注意：分组列表的最初候选 `followgroup/listwithspecial`（`rid=0`）实测返回 `{"error":1009200001,"msg":"非法参数"}`，已改用 `followgroup/list`。返回形态不统一：`follow/special` 的 `data` 数组元素是 JSON 字符串（页面用 `GSON.parse`），`followgroup/list` 与 `listbygroup` 的 `data` 元素是对象（字段 `gid` / `groupName` 等），`visitedMoreList` 的 `data` 是对象；归一化函数兼容字符串与对象两种形态。
 
 **不调用** `follow/list`（全量关注）。
 
@@ -102,7 +102,7 @@ export interface DouyuFollowOverview {
 }
 ```
 
-导出：`normalizeSpecialList(raw)`、`normalizeGroupList(raw)`、`normalizeGroupMembers(raw)`、`normalizeRecentVisits(raw)`、`parseDouyuResponse(raw)`（兼容字符串化 JSON）、`searchStreamers(list, query)`。全部容错：缺字段跳过该条、坏 JSON 返回空数组而不是抛错。
+导出：`normalizeSpecialList(raw)`、`normalizeGroupList(raw)`、`normalizeGroupMembers(raw, limit?)` → `{ members, hasMore }`、`normalizeRecentVisits(raw)` → `{ recent, hasMore }`、`parseDouyuEnvelope(raw)`（兼容字符串化 JSON，`error` 与 `code` 均校验）、`searchStreamers(list, query)`、`isDouyuFollowCacheFresh(fetchedAt, now)`、常量 `DOUYU_FOLLOW_CACHE_TTL_MS` / `DOUYU_FOLLOW_ERROR`。`DouyuFollowOverview` 另带 `recentHasMore: boolean`，分组与最近访问结果分别为 `DouyuFollowGroupResult` / `DouyuFollowRecentResult`。全部容错：缺字段跳过该条、坏 JSON 返回空数组而不是抛错。
 
 ### 5.3 主进程 `src/main/douyu-follow.ts`
 
@@ -143,10 +143,11 @@ mode === 'douyu'：<DouyuFollowPanel> 占满侧栏剩余高度、内部滚动
 └ 加载更多（仅在接口说还有下一页时出现）
 ```
 
-- 数据自管：组件挂载（即切到「斗鱼关注」且已登录）时调 `window.livehub.getDouyuFollowOverview(false)`；切走即卸载，不清主进程 60s 缓存，再切回命中缓存。刷新按钮强制重拉（`force=true`）。
-- 登录状态由 `authStatus.douyu.loggedIn`（`AuthStatusMap = Record<PlatformId, PlatformAuthInfo>`）决定；未登录显示一行「登录斗鱼后查看关注列表」+ 按钮（调现有 `onLoginPlatform('douyu')`）；登录状态变为已登录时自动拉一次。
-- 分组：默认只显示分组名 + 人数；点击某组展开时才调 `getDouyuFollowGroup(gid)` 并缓存到本地 state。
-- 最近访问：默认第一页；`recentHasMore` 为真时底部显示「加载更多」，调 `getDouyuFollowRecent(page+1)` 追加；接口不给翻页信息时不显示该按钮、不主动全拉。
+- 数据自管：组件挂载（即切到「斗鱼关注」且已登录）时调 `window.livehub.getDouyuFollowOverview(false)`；切走即卸载，不清主进程 60s 缓存，再切回命中缓存。刷新按钮强制重拉（`force=true`）并清空面板内已加载的分组成员与展开状态。
+- 登录状态由 `authStatus.douyu.loggedIn`（`AuthStatusMap = Record<PlatformId, PlatformAuthInfo>`）决定；未登录（含主进程返回 `overview.loggedIn === false`）显示一行「登录斗鱼后查看关注列表」+ 按钮（调现有 `onLoginPlatform('douyu')`）；登录状态变为已登录时自动拉一次。
+- 分组：默认只显示分组名（接口返回人数时附带人数）；点击某组展开时才调 `getDouyuFollowGroup(gid, 1)` 并缓存到本地 state；`hasMore` 时底部显示「加载更多」（`page+1`，成员按 roomId 去重）；加载失败显示文案 + 「重试」，失败结果不阻止再次展开重试。
+- 最近访问：默认第一页；首屏只展示前 30 条，底部「展开更多（还有 N 条）」每次 +30，搜索时不截断；`recentHasMore` 为真时底部显示「加载更多」，调 `getDouyuFollowRecent(page+1)` 追加并按 roomId 去重；接口不给翻页信息时不显示该按钮、不主动全拉。
+- 三段分区标题可点击收起/展开（仅会话内记忆，不写 localStorage）。
 - 每项显示：开播圆点（沿用现有 `.live-dot` 风格）+ 昵称；有 roomTitle 则 `title` 提示；接收 Sidebar 传入的 `searchQuery`，在三段做本地过滤（`searchStreamers`）。三段过滤后全空显示「没有匹配的斗鱼关注」。
 - 公开 props：`{ loggedIn: boolean; searchQuery: string; onLogin: () => void; onOpenStreamer: (item: DouyuFollowStreamer) => void }`。
 - 点击项：调 prop `onOpenStreamer(item)`，组件不关心怎么开。
@@ -197,16 +198,17 @@ openUnbookmarkedStreamerSmart({
 | 数据 | 实测结论 |
 | --- | --- |
 | 特别关注 `GET follow/special` | 返回 `{code:0,data:[...]}`；`data` 元素是 **JSON 字符串**（页面用 `GSON.parse`）；当前账号为空数组 |
-| 分组列表 | `POST followgroup/listwithspecial` body `rid=0` 返回 `{"error":1009200001,"msg":"非法参数"}`，**不可用**；改用 `POST followgroup/list` body `{}`，返回 `{error:0,data:[...]}`，`data` 元素同样是 JSON 字符串（字段 `gid` / `gname` 等）；当前账号为空数组 |
-| 组内主播 `POST follow/listbygroup` | form `gid,offset,sort,limit`；`data` 元素同样按 JSON 字符串解析 |
+| 分组列表 | `POST followgroup/listwithspecial` body `rid=0` 返回 `{"error":1009200001,"msg":"非法参数"}`，**不可用**；改用 `POST followgroup/list` body `{}`，返回 `{error:0,data:[...]}`，`data` 元素是对象（字段 `gid` / `groupName` 等），归一化同时兼容 JSON 字符串；当前账号为空数组 |
+| 组内主播 `POST follow/listbygroup` | form `gid,offset,sort,limit`；`data` 元素是对象（实测临时分组 3 个主播），归一化同时兼容 JSON 字符串 |
 | 最近访问 `GET visitedMoreList?cid1=0&page=1` | 返回 `{error:0,data:{list:[...],nowPage,pageCount,total,limit}}`；`list` 项字段 `room_id`/`nickname`/`room_name`/`game_name`/`show_status`（1=开播）/`room_src`；**无 `has_more`**，用 `nowPage < pageCount` 判断还有下一页；第 1 页 120 条 |
 
-实测数据（该账号）：特别关注 0、分组 0、最近访问 120 条；真实 app 点「斗鱼关注」显示「最近访问」120 行且无错误；点第一条主播 → 打开 `https://www.douyu.com/100` 斗鱼分屏且 `channelId` 为空、本地收藏数量不变（5 → 5）。
+实测数据（该账号）：特别关注 0、分组 0、最近访问 120 条；真实 app 点「斗鱼关注」显示「最近访问」默认前 30 条（「展开更多」每次 +30）、分区标题可收起/展开、无错误；点第一条主播 → 打开 `https://www.douyu.com/100` 斗鱼分屏且 `channelId` 为空、本地收藏数量不变（5 → 5）。另临时创建「测试分组」并加入 3 个主播，真实 app 展开分组看到 3 个主播，验证后已删除该分组。
 
 已修正的代码点：
 - 分组接口改为 `followgroup/list` + body `{}`
 - 列表元素为 JSON 字符串时自动解析（特别关注 / 分组 / 组内主播 / 最近访问均兼容字符串与对象）
-- 分组名字段候选增加 `gname`
+- 分组名字段候选增加 `gname` / `groupName`
 - 最近访问 `hasMore` 支持 `has_more` 及 `nowPage < pageCount` / `total` 推导
+- 评审修复：分组加载失败可重试、失败结果不阻止再次展开；刷新清空已加载分组成员；`overview.loggedIn === false` 显示登录占位；最近访问跨页按 roomId 去重；分组 `hasMore` 支持「加载更多」；`parseDouyuEnvelope` 同时校验 `code` 非 0；force 刷新失败清空 overview 缓存
 
-仍未实测：有分组的账号的组内主播页（`listbygroup`）与真实「特别关注」非空时的展示；字段按页面脚本解析逻辑与候选键兜底，若实测有偏差需再补候选键。
+仍未实测：真实「特别关注」非空时的展示（当前账号为空）；字段按页面脚本解析逻辑与候选键兜底，若实测有偏差需再补候选键。

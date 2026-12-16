@@ -7,6 +7,7 @@
  */
 
 export const DOUYU_FOLLOW_CACHE_TTL_MS = 60_000;
+export const DOUYU_FOLLOW_ERROR = '斗鱼关注加载失败，请稍后重试';
 
 export interface DouyuFollowStreamer {
   roomId: string;
@@ -185,8 +186,9 @@ function readHasMore(data: unknown): boolean | undefined {
 export function parseDouyuEnvelope(raw: unknown): DouyuEnvelope {
   if (!isRecord(raw)) return { ok: false, notLoggedIn: false };
   const message = typeof raw.msg === 'string' ? raw.msg : undefined;
+  const isMinusOne = (value: unknown) => value === -1 || value === '-1';
   const notLoggedIn =
-    raw.error === -1 || raw.code === -1 || /未登录|未登陆|login/i.test(message ?? '');
+    isMinusOne(raw.error) || isMinusOne(raw.code) || /未登录|未登陆|login/i.test(message ?? '');
   if (notLoggedIn) return { ok: false, notLoggedIn: true, message };
   let data = raw.data;
   if (typeof data === 'string') {
@@ -196,7 +198,10 @@ export function parseDouyuEnvelope(raw: unknown): DouyuEnvelope {
       return { ok: false, notLoggedIn: false, message };
     }
   }
-  const ok = (raw.error === undefined || raw.error === 0) && data !== undefined;
+  // error 存在时以 error 为准；没有 error 的接口（如 follow/special）用 code。
+  const code = raw.error !== undefined ? raw.error : raw.code;
+  const codeOk = code === undefined || code === null || code === 0 || code === '0';
+  const ok = codeOk && data !== undefined;
   return { ok, notLoggedIn: false, data, message };
 }
 

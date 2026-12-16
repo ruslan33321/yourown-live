@@ -48,6 +48,13 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { DouyuFollowPanel } from './DouyuFollowPanel';
 import { formatWatchDuration } from '../../shared/watch-stats';
 
+type SidebarMode = 'local' | 'douyu';
+
+const SIDEBAR_MODES: { id: SidebarMode; label: string }[] = [
+  { id: 'local', label: '本地收藏' },
+  { id: 'douyu', label: '斗鱼关注' },
+];
+
 interface SidebarProps {
   channels: Channel[];
   customGroups: string[];
@@ -135,7 +142,7 @@ export function Sidebar({
   const [selectedPlatform, setSelectedPlatform] = useState<ChannelPlatform | 'auto'>('auto');
   const [selectedGroup, setSelectedGroup] = useState(AUTO_GROUP_VALUE);
   const [activeGroupFilter, setActiveGroupFilter] = useState('全部');
-  const [sidebarMode, setSidebarMode] = useState<'local' | 'douyu'>('local');
+  const [sidebarMode, setSidebarMode] = useState<SidebarMode>('local');
   const [searchQuery, setSearchQuery] = useState('');
   const [pendingRoomId, setPendingRoomId] = useState<string | null>(null);
   const [resolving, setResolving] = useState(false);
@@ -610,24 +617,18 @@ export function Sidebar({
         </div>
 
         <div className="sidebar-mode-switch" role="tablist" aria-label="侧栏视图">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={sidebarMode === 'local'}
-            className={`sidebar-mode-btn ${sidebarMode === 'local' ? 'active' : ''}`}
-            onClick={() => setSidebarMode('local')}
-          >
-            本地收藏
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={sidebarMode === 'douyu'}
-            className={`sidebar-mode-btn ${sidebarMode === 'douyu' ? 'active' : ''}`}
-            onClick={() => setSidebarMode('douyu')}
-          >
-            斗鱼关注
-          </button>
+          {SIDEBAR_MODES.map((mode) => (
+            <button
+              key={mode.id}
+              type="button"
+              role="tab"
+              aria-selected={sidebarMode === mode.id}
+              className={`sidebar-mode-btn ${sidebarMode === mode.id ? 'active' : ''}`}
+              onClick={() => setSidebarMode(mode.id)}
+            >
+              {mode.label}
+            </button>
+          ))}
         </div>
 
         {sidebarMode === 'local' && (

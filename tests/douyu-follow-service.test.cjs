@@ -180,3 +180,20 @@ test('getRecentVisits: page 参数与缓存分开，错误映射', async () => {
   assert.equal(rb.ok, false);
   assert.equal(rb.error, DOUYU_FOLLOW_ERROR);
 });
+
+test('force 刷新失败会清掉旧缓存，后续非 force 重新请求而不是读旧值', async () => {
+  let fail = false;
+  const { service, calls } = makeService({
+    respond: (req) => (fail ? { status: 500, body: '' } : OK_OVERVIEW(req)),
+  });
+  assert.equal((await service.getOverview()).ok, true);
+  assert.equal(calls.length, 3);
+  fail = true;
+  const bad = await service.getOverview(true);
+  assert.equal(bad.ok, false);
+  assert.equal(calls.length, 6);
+  fail = false;
+  const okAgain = await service.getOverview();
+  assert.equal(okAgain.ok, true);
+  assert.equal(calls.length, 9);
+});

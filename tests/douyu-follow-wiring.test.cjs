@@ -51,7 +51,8 @@ test('Sidebar 有 本地收藏/斗鱼关注 切换条，并按模式二选一渲
   assert.match(sidebar, /本地收藏/);
   assert.match(sidebar, /斗鱼关注/);
   assert.match(sidebar, /sidebar-mode-switch/);
-  assert.match(sidebar, /useState<'local' \| 'douyu'>\('local'\)/);
+  assert.match(sidebar, /useState<SidebarMode>\('local'\)/);
+  assert.match(sidebar, /SIDEBAR_MODES\.map\(/);
   assert.match(sidebar, /sidebarMode === 'local' &&/);
   assert.match(sidebar, /sidebarMode === 'douyu' && [\s\S]{0,80}<DouyuFollowPanel/);
 });
@@ -74,7 +75,7 @@ test('App 用原生直播间路径打开斗鱼关注主播（未收藏，不写�
   assert.doesNotMatch(app, /onOpenDouyuStreamer=[\s\S]{0,400}?addChannel/);
 });
 
-test('面板：未登录占位、三段文案、空态、搜索过滤、无折叠状态', () => {
+test('面板：未登录占位、三段文案、空态、搜索过滤、折叠状态不落 localStorage', () => {
   const panel = read('src/renderer/components/DouyuFollowPanel.tsx');
   assert.match(panel, /登录斗鱼后查看关注列表/);
   assert.match(panel, /特别关注/);

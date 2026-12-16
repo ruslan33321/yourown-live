@@ -2,9 +2,10 @@
  * 侧栏「斗鱼关注」视图：只读展示特别关注 / 分组 / 最近访问。
  * 点主播通过 props.onOpenStreamer 交回 App，用原生直播间方式打开（不入本地收藏）。
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, RefreshCw } from 'lucide-react';
 import {
+  DOUYU_FOLLOW_ERROR,
   searchStreamers,
   type DouyuFollowGroupResult,
   type DouyuFollowOverview,
@@ -19,17 +20,27 @@ interface DouyuFollowPanelProps {
   onOpenStreamer: (item: DouyuFollowStreamer) => void;
 }
 
-const FOLLOW_ERROR = '斗鱼关注加载失败，请稍后重试';
+const RECENT_STEP = 30;
 
 function failedOverview(): DouyuFollowOverview {
   return {
     ok: false,
     loggedIn: true,
-    error: FOLLOW_ERROR,
+    error: DOUYU_FOLLOW_ERROR,
     special: [],
     groups: [],
     recent: [],
     recentHasMore: false,
+  };
+}
+
+function failedGroupResult(): DouyuFollowGroupResult {
+  return {
+    ok: false,
+    loggedIn: true,
+    error: DOUYU_FOLLOW_ERROR,
+    members: [],
+    hasMore: false,
   };
 }
 
@@ -43,7 +54,10 @@ export function DouyuFollowPanel({
   const [overview, setOverview] = useState<DouyuFollowOverview | null>(null);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const [groupMembers, setGroupMembers] = useState<Record<string, DouyuFollowGroupResult>>({});
-  const [groupLoading, setGroupLoading] = useState<string | null>(null);
+  const [groupPage, setGroupPage] = useState<Record<string, number>>({});
+  const [groupLoading, setGroupLoading] = useState<Record<string, boolean>>({});
+  const [groupMoreLoading, setGroupMoreLoading] = useState<Record<string, boolean>>({});
+  const [groupMoreError, setGroupMoreError] = useState<Record<string, string | undefined>>({});
   const [recentPage, setRecentPage] = useState(1);
   const [recentExtra, setRecentExtra] = useState<DouyuFollowRecent[]>([]);
   const [recentHasMore, setRecentHasMore] = useState(false);
@@ -54,22 +68,34 @@ export function DouyuFollowPanel({
     groups: false,
     recent: false,
   });
-  const [recentVisible, setRecentVisible] = useState(30);
+  const [recentVisible, setRecentVisible] = useState(RECENT_STEP);
+  const overviewSeqRef = useRef(0);
+  const groupSeqRef = useRef(0);
 
   const load = useCallback(async (force = false) => {
+    const seq = ++overviewSeqRef.current;
     setLoading(true);
     try {
       const res = await window.livehub.getDouyuFollowOverview(force);
+      if (seq !== overviewSeqRef.current) return;
+      groupSeqRef.current += 1;
       setOverview(res);
       setRecentPage(1);
       setRecentExtra([]);
       setRecentHasMore(res.recentHasMore);
       setRecentError(null);
-      setRecentVisible(30);
+      setRecentVisible(RECENT_STEP);
+      setExpandedGroups({});
+      setGroupMembers({});
+      setGroupPage({});
+      setGroupLoading({});
+      setGroupMoreLoading({});
+      setGroupMoreError({});
     } catch {
+      if (seq !== overviewSeqRef.current) return;
       setOverview(failedOverview());
     } finally {
-      setLoading(false);
+      if (seq === overviewSeqRef.current) setLoading(false);
     }
   }, []);
 
@@ -77,31 +103,62 @@ export function DouyuFollowPanel({
     if (loggedIn) void load(false);
   }, [loggedIn, load]);
 
+  const loadGroupMembers = useCallback(async (gid: string, page = 1) => {
+    const seq = groupSeqRef.current;
+    if (page === 1) {
+      setGroupLoading((prev) => ({ ...prev, [gid]: true }));
+    } else {
+      setGroupMoreLoading((prev) => ({ ...prev, [gid]: true }));
+      setGroupMoreError((prev) => ({ ...prev, [gid]: undefined }));
+    }
+    try {
+      const res = await window.livehub.getDouyuFollowGroup(gid, page);
+      if (seq !== groupSeqRef.current) return;
+      if (page === 1) {
+        const stored: DouyuFollowGroupResult = res.ok
+          ? res
+          : { ...res, error: res.error ?? DOUYU_FOLLOW_ERROR };
+        setGroupMembers((prev) => ({ ...prev, [gid]: stored }));
+        setGroupPage((prev) => ({ ...prev, [gid]: 1 }));
+      } else if (res.ok) {
+        setGroupMembers((prev) => {
+          const cur = prev[gid];
+          if (!cur || !cur.ok) return { ...prev, [gid]: res };
+          const seen = new Set(cur.members.map((m) => m.roomId));
+          const merged = [...cur.members];
+          for (const m of res.members) {
+            if (seen.has(m.roomId)) continue;
+            seen.add(m.roomId);
+            merged.push(m);
+          }
+          return { ...prev, [gid]: { ...cur, members: merged, hasMore: res.hasMore } };
+        });
+        setGroupPage((prev) => ({ ...prev, [gid]: page }));
+      } else {
+        setGroupMoreError((prev) => ({ ...prev, [gid]: res.error ?? DOUYU_FOLLOW_ERROR }));
+      }
+    } catch {
+      if (seq !== groupSeqRef.current) return;
+      if (page === 1) setGroupMembers((prev) => ({ ...prev, [gid]: failedGroupResult() }));
+      else setGroupMoreError((prev) => ({ ...prev, [gid]: DOUYU_FOLLOW_ERROR }));
+    } finally {
+      if (seq === groupSeqRef.current) {
+        if (page === 1) setGroupLoading((prev) => ({ ...prev, [gid]: false }));
+        else setGroupMoreLoading((prev) => ({ ...prev, [gid]: false }));
+      }
+    }
+  }, []);
+
   const toggleGroup = useCallback(
-    async (gid: string) => {
+    (gid: string) => {
       const willExpand = !expandedGroups[gid];
       setExpandedGroups((prev) => ({ ...prev, [gid]: willExpand }));
-      if (!willExpand || groupMembers[gid] || groupLoading === gid) return;
-      setGroupLoading(gid);
-      try {
-        const res = await window.livehub.getDouyuFollowGroup(gid, 1);
-        setGroupMembers((prev) => ({ ...prev, [gid]: res }));
-      } catch {
-        setGroupMembers((prev) => ({
-          ...prev,
-          [gid]: {
-            ok: false,
-            loggedIn: true,
-            error: FOLLOW_ERROR,
-            members: [],
-            hasMore: false,
-          },
-        }));
-      } finally {
-        setGroupLoading((cur) => (cur === gid ? null : cur));
-      }
+      if (!willExpand) return;
+      const existing = groupMembers[gid];
+      if (existing?.ok || groupLoading[gid]) return;
+      void loadGroupMembers(gid, 1);
     },
-    [expandedGroups, groupMembers, groupLoading]
+    [expandedGroups, groupMembers, groupLoading, loadGroupMembers]
   );
 
   const loadMoreRecent = useCallback(async () => {
@@ -111,14 +168,14 @@ export function DouyuFollowPanel({
     try {
       const res = await window.livehub.getDouyuFollowRecent(next);
       if (!res.ok) {
-        setRecentError(res.error ?? FOLLOW_ERROR);
+        setRecentError(res.error ?? DOUYU_FOLLOW_ERROR);
         return;
       }
       setRecentExtra((prev) => [...prev, ...res.recent]);
       setRecentPage(next);
       setRecentHasMore(res.hasMore);
     } catch {
-      setRecentError(FOLLOW_ERROR);
+      setRecentError(DOUYU_FOLLOW_ERROR);
     } finally {
       setRecentLoading(false);
     }
@@ -154,23 +211,32 @@ export function DouyuFollowPanel({
     </button>
   );
 
+  const needsLogin = !loggedIn || (overview !== null && overview.loggedIn === false);
   const needle = searchQuery.trim().toLowerCase();
   const okOverview = overview && overview.ok ? overview : null;
   const special = okOverview ? searchStreamers(okOverview.special, searchQuery) : [];
   const groups = okOverview
     ? okOverview.groups.filter((group) => !needle || group.name.toLowerCase().includes(needle))
     : [];
-  const recentAll: DouyuFollowRecent[] = okOverview ? [...okOverview.recent, ...recentExtra] : [];
+  const recentAllRaw: DouyuFollowRecent[] = okOverview
+    ? [...okOverview.recent, ...recentExtra]
+    : [];
+  const seenRecent = new Set<string>();
+  const recentAll = recentAllRaw.filter((item) => {
+    if (seenRecent.has(item.roomId)) return false;
+    seenRecent.add(item.roomId);
+    return true;
+  });
   const recent = searchStreamers(recentAll, searchQuery);
   const visibleRecent = needle ? recent : recent.slice(0, recentVisible);
-  const recentRemaining = needle ? 0 : recent.length - visibleRecent.length;
+  const recentRemaining = needle ? 0 : Math.max(0, recent.length - visibleRecent.length);
   const hasAny = special.length > 0 || groups.length > 0 || recent.length > 0;
 
   return (
     <div className="douyu-follow-panel">
       <div className="douyu-follow-header">
         <span>斗鱼关注</span>
-        {loggedIn && (
+        {!needsLogin && (
           <button
             type="button"
             className={`status-refresh-btn ${loading ? 'spinning' : ''}`}
@@ -183,7 +249,7 @@ export function DouyuFollowPanel({
         )}
       </div>
 
-      {!loggedIn ? (
+      {needsLogin ? (
         <div className="douyu-follow-placeholder">
           登录斗鱼后查看关注列表
           <button type="button" className="douyu-follow-login-btn" onClick={onLogin}>
@@ -214,35 +280,68 @@ export function DouyuFollowPanel({
               {renderSectionTitle('groups', '分组')}
               {!collapsedSections.groups &&
                 groups.map((group) => {
-                const expanded = Boolean(expandedGroups[group.gid]);
-                const memberResult = groupMembers[group.gid];
-                const members = memberResult?.ok
-                  ? searchStreamers(memberResult.members, searchQuery)
-                  : [];
-                return (
-                  <div key={group.gid} className="douyu-follow-group">
-                    <button
-                      type="button"
-                      className="douyu-follow-group-row"
-                      aria-expanded={expanded}
-                      onClick={() => void toggleGroup(group.gid)}
-                    >
-                      {expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                      <span className="douyu-follow-name">{group.name}</span>
-                      {group.memberCount > 0 && (
-                        <span className="douyu-follow-count">（{group.memberCount}）</span>
+                  const expanded = Boolean(expandedGroups[group.gid]);
+                  const memberResult = groupMembers[group.gid];
+                  const members = memberResult?.ok
+                    ? searchStreamers(memberResult.members, searchQuery)
+                    : [];
+                  const loadingMore = Boolean(groupMoreLoading[group.gid]);
+                  const moreError = groupMoreError[group.gid];
+                  const nextPage = (groupPage[group.gid] ?? 1) + 1;
+                  return (
+                    <div key={group.gid} className="douyu-follow-group">
+                      <button
+                        type="button"
+                        className="douyu-follow-group-row"
+                        aria-expanded={expanded}
+                        onClick={() => toggleGroup(group.gid)}
+                      >
+                        {expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                        <span className="douyu-follow-name">{group.name}</span>
+                        {group.memberCount > 0 && (
+                          <span className="douyu-follow-count">（{group.memberCount}）</span>
+                        )}
+                      </button>
+                      {expanded && groupLoading[group.gid] && (
+                        <div className="douyu-follow-empty">加载中…</div>
                       )}
-                    </button>
-                    {expanded && groupLoading === group.gid && (
-                      <div className="douyu-follow-empty">加载中…</div>
-                    )}
-                    {expanded && memberResult && !memberResult.ok && memberResult.error && (
-                      <div className="douyu-follow-error">{memberResult.error}</div>
-                    )}
-                    {expanded && members.map((item) => renderStreamerRow(item, `group:${group.gid}:`))}
-                  </div>
-                );
-              })}
+                      {expanded && memberResult && !memberResult.ok && (
+                        <div className="douyu-follow-error">
+                          {memberResult.error ?? DOUYU_FOLLOW_ERROR}
+                          <button
+                            type="button"
+                            onClick={() => void loadGroupMembers(group.gid, 1)}
+                          >
+                            重试
+                          </button>
+                        </div>
+                      )}
+                      {expanded &&
+                        members.map((item) => renderStreamerRow(item, `group:${group.gid}:`))}
+                      {expanded && memberResult?.ok && memberResult.hasMore && (
+                        <button
+                          type="button"
+                          className="douyu-follow-more"
+                          disabled={loadingMore}
+                          onClick={() => void loadGroupMembers(group.gid, nextPage)}
+                        >
+                          {loadingMore ? '加载中…' : '加载更多'}
+                        </button>
+                      )}
+                      {expanded && moreError && (
+                        <div className="douyu-follow-error">
+                          {moreError}
+                          <button
+                            type="button"
+                            onClick={() => void loadGroupMembers(group.gid, nextPage)}
+                          >
+                            重试
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
             </div>
           )}
 
@@ -256,7 +355,7 @@ export function DouyuFollowPanel({
                     <button
                       type="button"
                       className="douyu-follow-more"
-                      onClick={() => setRecentVisible((n) => n + 30)}
+                      onClick={() => setRecentVisible((n) => n + RECENT_STEP)}
                     >
                       展开更多（还有 {recentRemaining} 条）
                     </button>

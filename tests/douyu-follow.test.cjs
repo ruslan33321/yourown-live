@@ -162,3 +162,14 @@ test('实测形态：visitedMoreList 用 pageCount/nowPage 判断还有下一页
   });
   assert.equal(last.hasMore, false);
 });
+
+
+test('parseDouyuEnvelope: 无 error 时 code 非 0 判失败，code 为字符串 "0" 判成功', () => {
+  const fail = parseDouyuEnvelope({ code: 1009200001, data: null, msg: '非法参数' });
+  assert.equal(fail.ok, false);
+  assert.equal(fail.notLoggedIn, false);
+  const ok = parseDouyuEnvelope({ code: '0', data: [] });
+  assert.equal(ok.ok, true);
+  const unauth = parseDouyuEnvelope({ code: '-1', msg: '未登录' });
+  assert.equal(unauth.notLoggedIn, true);
+});
