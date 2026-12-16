@@ -202,7 +202,9 @@ export function DouyuFollowPanel({
                     >
                       {expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
                       <span className="douyu-follow-name">{group.name}</span>
-                      <span className="douyu-follow-count">（{group.memberCount}）</span>
+                      {group.memberCount > 0 && (
+                        <span className="douyu-follow-count">（{group.memberCount}）</span>
+                      )}
                     </button>
                     {expanded && groupLoading === group.gid && (
                       <div className="douyu-follow-empty">加载中…</div>
