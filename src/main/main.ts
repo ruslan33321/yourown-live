@@ -2495,15 +2495,17 @@ app.whenReady().then(async () => {
   ipcMain.handle('livehub:douyu-follow-overview', (_event, force?: boolean) =>
     douyuFollowService.getOverview(Boolean(force))
   );
-  ipcMain.handle('livehub:douyu-follow-group', (_event, gid: string, page?: number) =>
+  ipcMain.handle('livehub:douyu-follow-group', (_event, gid: string, page?: number, force?: boolean) =>
     douyuFollowService.getGroupMembers(
       String(gid ?? ''),
-      typeof page === 'number' && page >= 1 ? Math.floor(page) : 1
+      typeof page === 'number' && page >= 1 ? Math.floor(page) : 1,
+      Boolean(force)
     )
   );
-  ipcMain.handle('livehub:douyu-follow-recent', (_event, page?: number) =>
+  ipcMain.handle('livehub:douyu-follow-recent', (_event, page?: number, force?: boolean) =>
     douyuFollowService.getRecentVisits(
-      typeof page === 'number' && page >= 1 ? Math.floor(page) : 1
+      typeof page === 'number' && page >= 1 ? Math.floor(page) : 1,
+      Boolean(force)
     )
   );
 

@@ -84,8 +84,10 @@ const api: LiveHubAPI = {
     ipcRenderer.invoke('livehub:open-login', platform),
   getAuthStatus: () => ipcRenderer.invoke('livehub:get-auth-status'),
   getDouyuFollowOverview: (force?: boolean) => ipcRenderer.invoke('livehub:douyu-follow-overview', force),
-  getDouyuFollowGroup: (gid: string, page?: number) => ipcRenderer.invoke('livehub:douyu-follow-group', gid, page),
-  getDouyuFollowRecent: (page?: number) => ipcRenderer.invoke('livehub:douyu-follow-recent', page),
+  getDouyuFollowGroup: (gid: string, page?: number, force?: boolean) =>
+    ipcRenderer.invoke('livehub:douyu-follow-group', gid, page, force),
+  getDouyuFollowRecent: (page?: number, force?: boolean) =>
+    ipcRenderer.invoke('livehub:douyu-follow-recent', page, force),
   clearPlatformCookies: (platform?: PlatformId) =>
     ipcRenderer.invoke('livehub:clear-cookies', platform),
   getWebviewPreloadPath: () => ipcRenderer.invoke('livehub:get-webview-preload'),

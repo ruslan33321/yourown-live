@@ -895,8 +895,8 @@ export interface LiveHubAPI {
   openPlatformLogin: (platform: PlatformId) => Promise<void>;
   getAuthStatus: () => Promise<AuthStatusMap>;
   getDouyuFollowOverview: (force?: boolean) => Promise<DouyuFollowOverview>;
-  getDouyuFollowGroup: (gid: string, page?: number) => Promise<DouyuFollowGroupResult>;
-  getDouyuFollowRecent: (page?: number) => Promise<DouyuFollowRecentResult>;
+  getDouyuFollowGroup: (gid: string, page?: number, force?: boolean) => Promise<DouyuFollowGroupResult>;
+  getDouyuFollowRecent: (page?: number, force?: boolean) => Promise<DouyuFollowRecentResult>;
   clearPlatformCookies: (platform?: PlatformId) => Promise<AuthStatusMap>;
   getWebviewPreloadPath: () => Promise<string>;
   wakeWebview: (webContentsId: number, width?: number, height?: number) => Promise<void>;

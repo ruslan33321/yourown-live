@@ -109,7 +109,7 @@ export interface DouyuFollowOverview {
 - `fetchDouyuFollowOverview(session)`：读 `session.fromPartition(LIVEHUB_PARTITION).cookies.get({ url: 'https://www.douyu.com' })`；没有 `acf_auth`/`dy_auth` → `{ ok: false, loggedIn: false }`；否则并发请求 special + listwithspecial + visitedMoreList → 归一化。
 - `fetchDouyuFollowGroup(session, gid, page)`：按需拉某个分组的一页成员（`limit=120`，默认第一页）。
 - 请求走 `requestRestrictedHttp`；超时 8s；失败返回 `{ ok:false, error:'斗鱼关注加载失败，请稍后重试' }`，不抛到 IPC 层。
-- 进程内短缓存：overview 60s TTL（按 session 单实例 + 账号 uid 变了就失效）；分组按 `gid` 缓存 60s。避免反复展开/折叠刷接口。
+- 进程内短缓存：overview 60s TTL（按 session 单实例 + 账号 uid 变了就失效）；分组按 `gid` 缓存 60s。分组在面板里**每次展开都传 `force=true`** 绕过缓存，保证开播状态和排序是点击当下最新的；不做定时轮询。
 - IPC（在 main.ts 注册，与其他 `livehub:*` 同处）：
   - `livehub:douyu-follow-overview` → `DouyuFollowOverview`
   - `livehub:douyu-follow-group`（gid, page?）→ `{ ok, loggedIn, members: DouyuFollowStreamer[], hasMore: boolean, error? }`
@@ -143,9 +143,9 @@ mode === 'douyu'：<DouyuFollowPanel> 占满侧栏剩余高度、内部滚动
 └ 加载更多（仅在接口说还有下一页时出现）
 ```
 
-- 数据自管：组件挂载（即切到「斗鱼关注」且已登录）时调 `window.livehub.getDouyuFollowOverview(false)`；切走即卸载，不清主进程 60s 缓存，再切回命中缓存。刷新按钮强制重拉（`force=true`）并清空面板内已加载的分组成员与展开状态。
+- 数据自管：组件挂载（即切到「斗鱼关注」且已登录）时调 `window.livehub.getDouyuFollowOverview(false)`；切走即卸载，不清主进程 60s 缓存，再切回命中缓存。刷新按钮强制重拉（`force=true`），保留已展开的分组并强制重拉其成员；不做定时轮询或窗口焦点自动刷新。
 - 登录状态由 `authStatus.douyu.loggedIn`（`AuthStatusMap = Record<PlatformId, PlatformAuthInfo>`）决定；未登录（含主进程返回 `overview.loggedIn === false`）显示一行「登录斗鱼后查看关注列表」+ 按钮（调现有 `onLoginPlatform('douyu')`）；登录状态变为已登录时自动拉一次。
-- 分组：默认只显示分组名（接口返回人数时附带人数）；点击某组展开时才调 `getDouyuFollowGroup(gid, 1)` 并缓存到本地 state；`hasMore` 时底部显示「加载更多」（`page+1`，成员按 roomId 去重）；加载失败显示文案 + 「重试」，失败结果不阻止再次展开重试。
+- 分组：默认只显示分组名（接口返回人数时附带人数）；每次展开某组都调 `getDouyuFollowGroup(gid, 1, true)` 强制刷新（绕过 60s 缓存，开播状态与排序随接口更新）并替换本地 state；`hasMore` 时底部显示「加载更多」（`page+1`，成员按 roomId 去重）；加载失败显示文案 + 「重试」，失败结果不阻止再次展开重试。
 - 最近访问：默认第一页；首屏只展示前 30 条，底部「展开更多（还有 N 条）」每次 +30，搜索时不截断；`recentHasMore` 为真时底部显示「加载更多」，调 `getDouyuFollowRecent(page+1)` 追加并按 roomId 去重；接口不给翻页信息时不显示该按钮、不主动全拉。
 - 三段分区标题可点击收起/展开（仅会话内记忆，不写 localStorage）。
 - 每项显示：开播圆点（沿用现有 `.live-dot` 风格）+ 昵称；有 roomTitle 则 `title` 提示；接收 Sidebar 传入的 `searchQuery`，在三段做本地过滤（`searchStreamers`）。三段过滤后全空显示「没有匹配的斗鱼关注」。
@@ -209,6 +209,6 @@ openUnbookmarkedStreamerSmart({
 - 列表元素为 JSON 字符串时自动解析（特别关注 / 分组 / 组内主播 / 最近访问均兼容字符串与对象）
 - 分组名字段候选增加 `gname` / `groupName`
 - 最近访问 `hasMore` 支持 `has_more` 及 `nowPage < pageCount` / `total` 推导
-- 评审修复：分组加载失败可重试、失败结果不阻止再次展开；刷新清空已加载分组成员；`overview.loggedIn === false` 显示登录占位；最近访问跨页按 roomId 去重；分组 `hasMore` 支持「加载更多」；`parseDouyuEnvelope` 同时校验 `code` 非 0；force 刷新失败清空 overview 缓存
+- 评审修复：分组每次展开强制刷新（绕过 60s 缓存）；分组加载失败可重试、失败结果不阻止再次展开；刷新保留展开分组并强制重拉成员；`overview.loggedIn === false` 显示登录占位；最近访问跨页按 roomId 去重；分组 `hasMore` 支持「加载更多」；`parseDouyuEnvelope` 同时校验 `code` 非 0；force 刷新失败清空 overview 缓存
 
 仍未实测：真实「特别关注」非空时的展示（当前账号为空）；字段按页面脚本解析逻辑与候选键兜底，若实测有偏差需再补候选键。

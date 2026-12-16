@@ -12,8 +12,8 @@ const read = (rel) => fs.readFileSync(path.join(__dirname, '..', rel), 'utf8');
 test('LiveHubAPI 声明三个斗鱼关注方法', () => {
   const types = read('src/shared/types.ts');
   assert.match(types, /getDouyuFollowOverview: \(force\?: boolean\) => Promise<DouyuFollowOverview>;/);
-  assert.match(types, /getDouyuFollowGroup: \(gid: string, page\?: number\) => Promise<DouyuFollowGroupResult>;/);
-  assert.match(types, /getDouyuFollowRecent: \(page\?: number\) => Promise<DouyuFollowRecentResult>;/);
+  assert.match(types, /getDouyuFollowGroup: \(gid: string, page\?: number, force\?: boolean\) => Promise<DouyuFollowGroupResult>;/);
+  assert.match(types, /getDouyuFollowRecent: \(page\?: number, force\?: boolean\) => Promise<DouyuFollowRecentResult>;/);
 });
 
 test('preload 经 ipcRenderer.invoke 暴露三个通道', () => {
@@ -24,11 +24,11 @@ test('preload 经 ipcRenderer.invoke 暴露三个通道', () => {
   );
   assert.match(
     preload,
-    /getDouyuFollowGroup: \(gid: string, page\?: number\) => ipcRenderer\.invoke\('livehub:douyu-follow-group', gid, page\)/
+    /getDouyuFollowGroup: \(gid: string, page\?: number, force\?: boolean\) =>\s*ipcRenderer\.invoke\('livehub:douyu-follow-group', gid, page, force\)/
   );
   assert.match(
     preload,
-    /getDouyuFollowRecent: \(page\?: number\) => ipcRenderer\.invoke\('livehub:douyu-follow-recent', page\)/
+    /getDouyuFollowRecent: \(page\?: number, force\?: boolean\) =>\s*ipcRenderer\.invoke\('livehub:douyu-follow-recent', page, force\)/
   );
 });
 

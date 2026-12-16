@@ -55,8 +55,8 @@ export interface DouyuFollowDeps {
 
 export interface DouyuFollowService {
   getOverview(force?: boolean): Promise<DouyuFollowOverview>;
-  getGroupMembers(gid: string, page?: number): Promise<DouyuFollowGroupResult>;
-  getRecentVisits(page?: number): Promise<DouyuFollowRecentResult>;
+  getGroupMembers(gid: string, page?: number, force?: boolean): Promise<DouyuFollowGroupResult>;
+  getRecentVisits(page?: number, force?: boolean): Promise<DouyuFollowRecentResult>;
 }
 
 type EnvelopeFetch = { ok: true; raw: unknown } | { ok: false; notLoggedIn: boolean };
@@ -202,7 +202,11 @@ export function createDouyuFollowService(deps: DouyuFollowDeps): DouyuFollowServ
     return value;
   }
 
-  async function getGroupMembers(gid: string, page = 1): Promise<DouyuFollowGroupResult> {
+  async function getGroupMembers(
+    gid: string,
+    page = 1,
+    force = false
+  ): Promise<DouyuFollowGroupResult> {
     const cleanGid = String(gid ?? '');
     const pageNumber = normalizePage(page);
     if (!GID_PATTERN.test(cleanGid)) {
@@ -212,8 +216,10 @@ export function createDouyuFollowService(deps: DouyuFollowDeps): DouyuFollowServ
     if (!cookie) return { ok: false, loggedIn: false, members: [], hasMore: false };
     const cookieFingerprint = fingerprintCookie(cookie);
     const cacheKey = `group:${cleanGid}:${pageNumber}`;
-    const cached = readPageCache<DouyuFollowGroupResult>(cacheKey, cookieFingerprint);
-    if (cached) return cached;
+    if (!force) {
+      const cached = readPageCache<DouyuFollowGroupResult>(cacheKey, cookieFingerprint);
+      if (cached) return cached;
+    }
     const body = new URLSearchParams({
       gid: cleanGid,
       offset: String(GROUP_PAGE_SIZE * (pageNumber - 1)),
@@ -236,14 +242,16 @@ export function createDouyuFollowService(deps: DouyuFollowDeps): DouyuFollowServ
     return value;
   }
 
-  async function getRecentVisits(page = 1): Promise<DouyuFollowRecentResult> {
+  async function getRecentVisits(page = 1, force = false): Promise<DouyuFollowRecentResult> {
     const pageNumber = normalizePage(page);
     const cookie = await readCookie();
     if (!cookie) return { ok: false, loggedIn: false, recent: [], hasMore: false };
     const cookieFingerprint = fingerprintCookie(cookie);
     const cacheKey = `recent:${pageNumber}`;
-    const cached = readPageCache<DouyuFollowRecentResult>(cacheKey, cookieFingerprint);
-    if (cached) return cached;
+    if (!force) {
+      const cached = readPageCache<DouyuFollowRecentResult>(cacheKey, cookieFingerprint);
+      if (cached) return cached;
+    }
     const url = `${DOUYU_FOLLOW_ENDPOINTS.recentVisits}?cid1=0&page=${pageNumber}`;
     const res = await requestEnvelope(cookie, url, 'GET');
     if (!res.ok) {

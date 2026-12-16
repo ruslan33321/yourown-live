@@ -71,39 +71,10 @@ export function DouyuFollowPanel({
   const [recentVisible, setRecentVisible] = useState(RECENT_STEP);
   const overviewSeqRef = useRef(0);
   const groupSeqRef = useRef(0);
+  const expandedGroupsRef = useRef(expandedGroups);
+  expandedGroupsRef.current = expandedGroups;
 
-  const load = useCallback(async (force = false) => {
-    const seq = ++overviewSeqRef.current;
-    setLoading(true);
-    try {
-      const res = await window.livehub.getDouyuFollowOverview(force);
-      if (seq !== overviewSeqRef.current) return;
-      groupSeqRef.current += 1;
-      setOverview(res);
-      setRecentPage(1);
-      setRecentExtra([]);
-      setRecentHasMore(res.recentHasMore);
-      setRecentError(null);
-      setRecentVisible(RECENT_STEP);
-      setExpandedGroups({});
-      setGroupMembers({});
-      setGroupPage({});
-      setGroupLoading({});
-      setGroupMoreLoading({});
-      setGroupMoreError({});
-    } catch {
-      if (seq !== overviewSeqRef.current) return;
-      setOverview(failedOverview());
-    } finally {
-      if (seq === overviewSeqRef.current) setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (loggedIn) void load(false);
-  }, [loggedIn, load]);
-
-  const loadGroupMembers = useCallback(async (gid: string, page = 1) => {
+  const loadGroupMembers = useCallback(async (gid: string, page = 1, force = false) => {
     const seq = groupSeqRef.current;
     if (page === 1) {
       setGroupLoading((prev) => ({ ...prev, [gid]: true }));
@@ -112,7 +83,7 @@ export function DouyuFollowPanel({
       setGroupMoreError((prev) => ({ ...prev, [gid]: undefined }));
     }
     try {
-      const res = await window.livehub.getDouyuFollowGroup(gid, page);
+      const res = await window.livehub.getDouyuFollowGroup(gid, page, force);
       if (seq !== groupSeqRef.current) return;
       if (page === 1) {
         const stored: DouyuFollowGroupResult = res.ok
@@ -149,16 +120,62 @@ export function DouyuFollowPanel({
     }
   }, []);
 
+  const load = useCallback(
+    async (force = false) => {
+      const seq = ++overviewSeqRef.current;
+      setLoading(true);
+      try {
+        const res = await window.livehub.getDouyuFollowOverview(force);
+        if (seq !== overviewSeqRef.current) return;
+        groupSeqRef.current += 1;
+        setOverview(res);
+        setRecentPage(1);
+        setRecentExtra([]);
+        setRecentHasMore(res.recentHasMore);
+        setRecentError(null);
+        setRecentVisible(RECENT_STEP);
+        // 保留仍然存在的已展开分组，并重新拉取它们的成员（开播状态/排序随接口更新）。
+        const prevExpanded = expandedGroupsRef.current;
+        const nextExpanded: Record<string, boolean> = {};
+        if (res.ok) {
+          for (const group of res.groups) {
+            if (prevExpanded[group.gid]) nextExpanded[group.gid] = true;
+          }
+        }
+        expandedGroupsRef.current = nextExpanded;
+        setExpandedGroups(nextExpanded);
+        setGroupMembers({});
+        setGroupPage({});
+        setGroupLoading({});
+        setGroupMoreLoading({});
+        setGroupMoreError({});
+        for (const gid of Object.keys(nextExpanded)) {
+          void loadGroupMembers(gid, 1, force);
+        }
+      } catch {
+        if (seq !== overviewSeqRef.current) return;
+        setOverview(failedOverview());
+      } finally {
+        if (seq === overviewSeqRef.current) setLoading(false);
+      }
+    },
+    [loadGroupMembers]
+  );
+
+  useEffect(() => {
+    if (loggedIn) void load(false);
+  }, [loggedIn, load]);
+
+  // 展开分组时强制刷新成员（绕过主进程 60s 缓存），这样开播/下播状态与接口排序是当下最新的。
   const toggleGroup = useCallback(
     (gid: string) => {
       const willExpand = !expandedGroups[gid];
       setExpandedGroups((prev) => ({ ...prev, [gid]: willExpand }));
       if (!willExpand) return;
-      const existing = groupMembers[gid];
-      if (existing?.ok || groupLoading[gid]) return;
-      void loadGroupMembers(gid, 1);
+      if (groupLoading[gid]) return;
+      void loadGroupMembers(gid, 1, true);
     },
-    [expandedGroups, groupMembers, groupLoading, loadGroupMembers]
+    [expandedGroups, groupLoading, loadGroupMembers]
   );
 
   const loadMoreRecent = useCallback(async () => {
@@ -166,7 +183,7 @@ export function DouyuFollowPanel({
     setRecentLoading(true);
     setRecentError(null);
     try {
-      const res = await window.livehub.getDouyuFollowRecent(next);
+      const res = await window.livehub.getDouyuFollowRecent(next, false);
       if (!res.ok) {
         setRecentError(res.error ?? DOUYU_FOLLOW_ERROR);
         return;
@@ -310,7 +327,7 @@ export function DouyuFollowPanel({
                           {memberResult.error ?? DOUYU_FOLLOW_ERROR}
                           <button
                             type="button"
-                            onClick={() => void loadGroupMembers(group.gid, 1)}
+                            onClick={() => void loadGroupMembers(group.gid, 1, false)}
                           >
                             重试
                           </button>
@@ -323,7 +340,7 @@ export function DouyuFollowPanel({
                           type="button"
                           className="douyu-follow-more"
                           disabled={loadingMore}
-                          onClick={() => void loadGroupMembers(group.gid, nextPage)}
+                          onClick={() => void loadGroupMembers(group.gid, nextPage, false)}
                         >
                           {loadingMore ? '加载中…' : '加载更多'}
                         </button>
@@ -333,7 +350,7 @@ export function DouyuFollowPanel({
                           {moreError}
                           <button
                             type="button"
-                            onClick={() => void loadGroupMembers(group.gid, nextPage)}
+                            onClick={() => void loadGroupMembers(group.gid, nextPage, false)}
                           >
                             重试
                           </button>

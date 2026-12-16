@@ -197,3 +197,23 @@ test('force 刷新失败会清掉旧缓存，后续非 force 重新请求而不�
   assert.equal(okAgain.ok, true);
   assert.equal(calls.length, 9);
 });
+
+
+test('getGroupMembers / getRecentVisits 的 force 参数绕过 60s 缓存', async () => {
+  const { service, calls } = makeService({
+    respond: () => ({
+      status: 200,
+      body: JSON.stringify({ error: 0, data: { list: [{ room_id: '7', nickname: 'F', show_status: 1 }] } }),
+    }),
+  });
+  await service.getGroupMembers('42');
+  await service.getGroupMembers('42');
+  assert.equal(calls.length, 1);
+  await service.getGroupMembers('42', 1, true);
+  assert.equal(calls.length, 2);
+  await service.getRecentVisits(1);
+  await service.getRecentVisits(1);
+  assert.equal(calls.length, 3);
+  await service.getRecentVisits(1, true);
+  assert.equal(calls.length, 4);
+});
