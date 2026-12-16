@@ -1,3 +1,9 @@
+import type {
+  DouyuFollowGroupResult,
+  DouyuFollowOverview,
+  DouyuFollowRecentResult,
+} from './douyu-follow';
+
 export type PlatformId = 'huya' | 'douyu' | 'bilibili' | 'douyin' | 'xiaohongshu';
 
 export type ChannelPlatform = PlatformId | 'web';
@@ -888,6 +894,9 @@ export interface LiveHubAPI {
   setBossKeyShortcut: (shortcut: string) => Promise<{ ok: boolean; error?: string }>;
   openPlatformLogin: (platform: PlatformId) => Promise<void>;
   getAuthStatus: () => Promise<AuthStatusMap>;
+  getDouyuFollowOverview: (force?: boolean) => Promise<DouyuFollowOverview>;
+  getDouyuFollowGroup: (gid: string, page?: number) => Promise<DouyuFollowGroupResult>;
+  getDouyuFollowRecent: (page?: number) => Promise<DouyuFollowRecentResult>;
   clearPlatformCookies: (platform?: PlatformId) => Promise<AuthStatusMap>;
   getWebviewPreloadPath: () => Promise<string>;
   wakeWebview: (webContentsId: number, width?: number, height?: number) => Promise<void>;

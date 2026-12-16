@@ -84,6 +84,7 @@ import {
   stopPaneRecording,
 } from './recorder-manager';
 import { applyAuthoritativeLibraryOperation } from './library-operation';
+import { createDouyuFollowService, type DouyuFollowHttpRequest } from './douyu-follow';
 import { LiveStatusCoordinator } from './live-status-coordinator';
 import { normalizeLiveTarget, projectRestrictedLiveInputFailure, requestRestrictedHttp, validateRestrictedLiveUrl, type RestrictedFetcher, type RestrictedHttpOptions } from './restricted-http';
 import { WatchStatsDiskPersistence } from './watch-stats-persistence';
@@ -426,6 +427,27 @@ function cookieDomainMatches(cookieDomain: string | undefined, domainKeyword: st
   const clean = (cookieDomain || '').toLowerCase().replace(/^\./, '');
   return clean === domainKeyword || clean.endsWith(`.${domainKeyword}`);
 }
+
+const douyuFollowService = createDouyuFollowService({
+  getCookieHeader: async () => {
+    const cookies = await session
+      .fromPartition(LIVEHUB_PARTITION)
+      .cookies.get({ url: 'https://www.douyu.com' });
+    if (!cookies.some((c) => (c.name === 'acf_auth' || c.name === 'dy_auth') && Boolean(c.value))) {
+      return null;
+    }
+    return cookies.map((c) => `${c.name}=${c.value}`).join('; ');
+  },
+  fetchHttp: async (req: DouyuFollowHttpRequest) => {
+    const { response } = await requestRestrictedHttp(
+      req.url,
+      { method: req.method, headers: req.headers, body: req.body },
+      { timeoutMs: 8000 }
+    );
+    return { status: response.status, body: await response.text() };
+  },
+  now: () => Date.now(),
+});
 
 async function computeAuthStatus(): Promise<AuthStatusMap> {
   const liveSession = session.fromPartition(LIVEHUB_PARTITION);
@@ -2469,6 +2491,21 @@ app.whenReady().then(async () => {
   });
 
   ipcMain.handle('livehub:get-auth-status', async () => computeAuthStatus());
+
+  ipcMain.handle('livehub:douyu-follow-overview', (_event, force?: boolean) =>
+    douyuFollowService.getOverview(Boolean(force))
+  );
+  ipcMain.handle('livehub:douyu-follow-group', (_event, gid: string, page?: number) =>
+    douyuFollowService.getGroupMembers(
+      String(gid ?? ''),
+      typeof page === 'number' && page >= 1 ? Math.floor(page) : 1
+    )
+  );
+  ipcMain.handle('livehub:douyu-follow-recent', (_event, page?: number) =>
+    douyuFollowService.getRecentVisits(
+      typeof page === 'number' && page >= 1 ? Math.floor(page) : 1
+    )
+  );
 
   ipcMain.handle('livehub:clear-cookies', async (_event, platform?: PlatformId) => {
     const liveSession = session.fromPartition(LIVEHUB_PARTITION);
