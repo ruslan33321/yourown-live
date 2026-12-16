@@ -467,32 +467,39 @@ git -c user.name=yangchao commit -m "feat(douyu-follow): IPC 与 preload 暴露�
 
 ---
 
-### Task 4: 渲染层面板与侧栏/App 接线
+### Task 4: 渲染层面板与侧栏切换条 / App 接线
 
 **Files:**
 - Create: `src/renderer/components/DouyuFollowPanel.tsx`
-- Modify: `src/renderer/components/Sidebar.tsx`（props 接口与解构；filter-section 的 `</div>` 之后、`<div className="channel-list">` 之前挂载）
+- Modify: `src/renderer/components/Sidebar.tsx`（新增 `sidebarMode` state 与切换条；local 专属区块按 mode 条件渲染；douyu 模式挂载 `DouyuFollowPanel`；props 加 `onOpenDouyuStreamer`）
 - Modify: `src/renderer/App.tsx`（`<Sidebar ... />` 传 `onOpenDouyuStreamer`）
 - Modify: `src/renderer/styles/sidebar.css`（样式）
 - Test: `tests/douyu-follow-wiring.test.cjs`（追加护栏）
 
 **Interfaces:**
-- Consumes: Task 3 的 `window.livehub.getDouyuFollowOverview(force?)` / `getDouyuFollowGroup(gid, page?)` / `getDouyuFollowRecent(page?)`；Task 1 的 `DouyuFollowOverview`、`DouyuFollowGroupResult`、`DouyuFollowStreamer`、`searchStreamers`；Sidebar 现有 `authStatus: AuthStatusMap`、`searchQuery: string`、`onLoginPlatform(platform)`；App 现有 `openUnbookmarkedStreamerSmart(item: { platform: PlatformId; roomId: string; url: string; displayName: string })`
-- Produces: `export function DouyuFollowPanel(props: DouyuFollowPanelProps): JSX.Element`；`SidebarProps.onOpenDouyuStreamer: (item: DouyuFollowStreamer) => void`
+- Consumes: Task 3 的 `window.livehub.getDouyuFollowOverview(force?)` / `getDouyuFollowGroup(gid, page?)` / `getDouyuFollowRecent(page?)`；Task 1 的 `DouyuFollowOverview`、`DouyuFollowGroupResult`、`DouyuFollowRecentResult`、`DouyuFollowStreamer`、`DouyuFollowRecent`、`searchStreamers`；Sidebar 现有 `authStatus: AuthStatusMap`、`searchQuery: string`、`onLoginPlatform(platform)`；App 现有 `openUnbookmarkedStreamerSmart(item: { platform: PlatformId; roomId: string; url: string; displayName: string })`
+- Produces: `export function DouyuFollowPanel(props: DouyuFollowPanelProps): JSX.Element`；`SidebarProps.onOpenDouyuStreamer: (item: DouyuFollowStreamer) => void`；Sidebar 切换条 DOM：`.sidebar-mode-switch` / `.sidebar-mode-btn`
 
 - [ ] **Step 1: 追加失败护栏测试**（`tests/douyu-follow-wiring.test.cjs`）
 
 ```js
-test('Sidebar 挂载 DouyuFollowPanel 并接收 Sidebar 搜索词与登录回调', () => {
+test('Sidebar 有 本地收藏/斗鱼关注 切换条，并按模式二选一渲染', () => {
   const sidebar = read('src/renderer/components/Sidebar.tsx');
   assert.match(sidebar, /import \{ DouyuFollowPanel \} from '\.\/DouyuFollowPanel'/);
+  assert.match(sidebar, /本地收藏/);
+  assert.match(sidebar, /斗鱼关注/);
+  assert.match(sidebar, /sidebar-mode-switch/);
+  assert.match(sidebar, /useState<'local' \| 'douyu'>\('local'\)/);
+  assert.match(sidebar, /sidebarMode === 'local' &&/);
+  assert.match(sidebar, /sidebarMode === 'douyu' && [\s\S]{0,80}<DouyuFollowPanel/);
+});
+
+test('Sidebar 传给 DouyuFollowPanel 的登录态、搜索词与回调', () => {
+  const sidebar = read('src/renderer/components/Sidebar.tsx');
   assert.match(sidebar, /<DouyuFollowPanel[\s\S]*?loggedIn=\{Boolean\(authStatus\.douyu\?\.loggedIn\)\}/);
   assert.match(sidebar, /<DouyuFollowPanel[\s\S]*?searchQuery=\{searchQuery\}/);
   assert.match(sidebar, /<DouyuFollowPanel[\s\S]*?onLogin=\{\(\) => onLoginPlatform\('douyu'\)\}/);
   assert.match(sidebar, /<DouyuFollowPanel[\s\S]*?onOpenStreamer=\{onOpenDouyuStreamer\}/);
-  const panelIdx = sidebar.indexOf('<DouyuFollowPanel');
-  const listIdx = sidebar.indexOf('<div className="channel-list">');
-  assert.ok(panelIdx > 0 && listIdx > panelIdx, '块应位于本地频道列表之前');
 });
 
 test('App 用原生直播间路径打开斗鱼关注主播（未收藏，不写本地库）', () => {
@@ -502,14 +509,14 @@ test('App 用原生直播间路径打开斗鱼关注主播（未收藏，不写�
   assert.doesNotMatch(app, /onOpenDouyuStreamer=[\s\S]{0,400}?addChannel/);
 });
 
-test('面板：默认展开、分组默认收起、折叠存 localStorage、未登录不发请求、三段文案', () => {
+test('面板：未登录占位、三段文案、空态、搜索过滤、无折叠状态', () => {
   const panel = read('src/renderer/components/DouyuFollowPanel.tsx');
-  assert.match(panel, /yourownlive:douyu-follow-open/);
   assert.match(panel, /登录斗鱼后查看关注列表/);
   assert.match(panel, /特别关注/);
   assert.match(panel, /最近访问/);
   assert.match(panel, /没有匹配的斗鱼关注/);
   assert.match(panel, /searchStreamers\(/);
+  assert.doesNotMatch(panel, /localStorage/);
 });
 ```
 
@@ -520,7 +527,6 @@ Expected: FAIL（找不到组件/文件）
 
 - [ ] **Step 3: 实现 `src/renderer/components/DouyuFollowPanel.tsx`**
 
-结构（按此命名，测试与样式对应）：
 ```ts
 interface DouyuFollowPanelProps {
   loggedIn: boolean;
@@ -529,29 +535,42 @@ interface DouyuFollowPanelProps {
   onOpenStreamer: (item: DouyuFollowStreamer) => void;
 }
 ```
-- 状态：`open`（初值：`localStorage.getItem('yourownlive:douyu-follow-open') !== '0'`，切换时写 `'1'/'0'`，读 localStorage 用 try/catch）；`loading`、`overview: DouyuFollowOverview | null`；`expandedGroups: Record<string, boolean>`（默认空 = 全部收起）；`groupMembers: Record<string, DouyuFollowGroupResult>`；`groupLoading: string | null`；`recentPage: number`（初始 1）与 `recentExtra: DouyuFollowRecent[]`（加载更多累积）。
-- 拉取：`const load = useCallback(async (force = false) => { setLoading(true); try { const res = await window.livehub.getDouyuFollowOverview(force); setOverview(res); } catch { setOverview({ ok:false, loggedIn:true, error:'斗鱼关注加载失败，请稍后重试', special:[], groups:[], recent:[], recentHasMore:false }); } finally { setLoading(false); } }, [])`；`useEffect(() => { if (open && loggedIn) void load(false); }, [open, loggedIn, load])`；`open` 或 `loggedIn` 变假时不请求。刷新按钮 `onClick={() => void load(true)}`（`loading` 时 disabled，图标用 `RefreshCw` 带现有 `spinning` 类）。
-- 头部：`<div className="douyu-follow-header">` 内标题 `斗鱼关注`、刷新按钮、折叠按钮（`ChevronDown`/`ChevronRight`，`aria-expanded={open}`）。
-- 折叠或 `!loggedIn` 时：不渲染分段；`!loggedIn` 时渲染 `<div className="douyu-follow-placeholder">登录斗鱼后查看关注列表 <button onClick={onLogin}>登录斗鱼</button></div>`。
-- 展开且已登录：
-  - `overview?.ok === false && overview.error` → `<div className="douyu-follow-error">{overview.error} <button onClick={() => void load(true)}>重试</button></div>`。
-  - 过滤：`const q = searchQuery`；`special = searchStreamers(overview?.special ?? [], q)`；`recent = searchStreamers([...(overview?.recent ?? []), ...recentExtra], q)`；分组按 `name.toLowerCase().includes(q.trim().toLowerCase())` 过滤（分组名命中时即使成员未展开也显示该组）。
-  - 三段顺序固定：`特别关注` → `分组` → `最近访问`；每段用 `<div className="douyu-follow-section">` + `<div className="douyu-follow-section-title">`。
-  - 主播行（`<button className="douyu-follow-row" onClick={() => onOpenStreamer(item)} title={item.roomTitle ?? item.name}>`）：`<span className={\`live-dot ${item.isLive ? 'live' : 'offline'}\`} />` + 昵称 + 可选分区名。
-  - 分组行：`<button className="douyu-follow-group-row">` 显示箭头 + 组名 + `（{group.memberCount}）`；点击切换 `expandedGroups[gid]`，首次展开时若 `!groupMembers[gid]` 调 `window.livehub.getDouyuFollowGroup(gid, 1)` 存入 `groupMembers[gid]`（失败存 `{ ok:false, loggedIn:true, error:'...', members:[], hasMore:false }`）；展开时在组行下用同样的主播行渲染成员（组名被搜索命中但成员未展开时，只显示组行，不自动拉）。
-  - 空态：三段过滤后全为空且 `overview?.ok` → `<div className="douyu-follow-empty">没有匹配的斗鱼关注</div>`。
-  - 最近访问分页：`recentHasMore` 状态初值来自 overview（`overview?.recentHasMore ?? false`，`load()` 成功时重置为返回值）；为真时底部显示 `<button className="douyu-follow-more" onClick={loadMoreRecent}>加载更多</button>`。`loadMoreRecent`：`next = recentPage + 1`，调 `window.livehub.getDouyuFollowRecent(next)`；成功则 `setRecentExtra(prev => [...prev, ...res.recent])`、`setRecentPage(next)`、`setRecentHasMore(res.hasMore)`；失败则 `setRecentExtra` 不变并在块内显示短错误（复用 `.douyu-follow-error` 文案）；请求中禁用按钮（`recentLoading` 状态）。最近访问渲染列表 = `[...(overview?.recent ?? []), ...recentExtra]` 再经 `searchStreamers(..., searchQuery)`。
+- 状态：`loading`；`overview: DouyuFollowOverview | null`；`expandedGroups: Record<string, boolean>`（默认空 = 全部收起）；`groupMembers: Record<string, DouyuFollowGroupResult>`；`groupLoading: string | null`；`recentPage: number`（初始 1）；`recentExtra: DouyuFollowRecent[]`；`recentHasMore: boolean`；`recentLoading: boolean`；`recentError: string | null`。不使用 localStorage（切换由 Sidebar 负责，组件切走即卸载）。
+- 拉取：`load(force = false)`：`setLoading(true)` → `window.livehub.getDouyuFollowOverview(force)` → 成功：`setOverview(res)`、`setRecentPage(1)`、`setRecentExtra([])`、`setRecentHasMore(res.recentHasMore)`、`setRecentError(null)`；抛错：`setOverview({ ok:false, loggedIn:true, error:'斗鱼关注加载失败，请稍后重试', special:[], groups:[], recent:[], recentHasMore:false })`；`finally setLoading(false)`。`useEffect(() => { if (loggedIn) void load(false); }, [loggedIn])`（挂载即视图被切到斗鱼关注）。
+- 标题行：`<div className="douyu-follow-header"><span>斗鱼关注</span><button className={\`status-refresh-btn ${loading ? 'spinning' : ''}\`} disabled={loading} onClick={() => void load(true)} title="刷新斗鱼关注"><RefreshCw size={13} /></button></div>`。
+- `!loggedIn`：`<div className="douyu-follow-placeholder">登录斗鱼后查看关注列表 <button type="button" onClick={onLogin}>登录斗鱼</button></div>`，不渲染分段、不发请求。
+- 已登录且 `overview?.ok === false && overview.error`：`<div className="douyu-follow-error">{overview.error} <button type="button" onClick={() => void load(true)}>重试</button></div>`。
+- 已登录且 `overview?.ok`：
+  - 过滤：`const q = searchQuery`；`special = searchStreamers(overview.special, q)`；`recentAll = [...overview.recent, ...recentExtra]`、`recent = searchStreamers(recentAll, q)`；分组按 `group.name.toLowerCase().includes(q.trim().toLowerCase())` 过滤（空串全显示）。
+  - 三段顺序固定：`特别关注` → `分组` → `最近访问`；每段 `<div className="douyu-follow-section">` + `<div className="douyu-follow-section-title">…</div>`；某段为空时仍渲染标题 + 一行不显示或仅显示标题（实现取：标题后不渲染行，整段若为空则不渲染该段）。
+  - 主播行（`<button className="douyu-follow-row" onClick={() => onOpenStreamer(item)} title={item.roomTitle ?? item.name}>`）：`<span className={\`live-dot ${item.isLive ? 'live' : 'offline'}\`} />` + `<span className="douyu-follow-name">{item.name}</span>` + 有 `categoryName` 时 `<span className="douyu-follow-cat">{item.categoryName}</span>`。
+  - 分组行：`<button className="douyu-follow-group-row" aria-expanded={Boolean(expandedGroups[gid])}>` 显示 `ChevronRight`/`ChevronDown` 图标 + 组名 + `（{group.memberCount}）`；点击：切换 `expandedGroups[gid]`，若即将展开且 `!groupMembers[gid]` → `setGroupLoading(gid)`，调 `window.livehub.getDouyuFollowGroup(gid, 1)` 存入 `groupMembers[gid]`（失败存 `{ ok:false, loggedIn:true, error:'斗鱼关注加载失败，请稍后重试', members:[], hasMore:false }`）；展开且成员已加载时在组行下渲染成员（同主播行），成员为空且出错时显示 `.douyu-follow-error` 文案；加载中显示小号「加载中…」。
+  - 空态：`overview.special.length === 0 && overview.groups.length === 0 && recentAll.length === 0` 之外，过滤后三段都空且 `searchQuery.trim()` 非空 → `<div className="douyu-follow-empty">没有匹配的斗鱼关注</div>`。
+  - 最近访问分页：`recentHasMore` 为真时显示 `<button className="douyu-follow-more" disabled={recentLoading} onClick={loadMoreRecent}>加载更多</button>`；`loadMoreRecent`：`next = recentPage + 1`，调 `window.livehub.getDouyuFollowRecent(next)`；成功 → `setRecentExtra(prev => [...prev, ...res.recent])`、`setRecentPage(next)`、`setRecentHasMore(res.hasMore)`；失败 → 保留列表并 `setRecentError('斗鱼关注加载失败，请稍后重试')`（在按钮附近显示 `.douyu-follow-error` 文案）。
 
 - [ ] **Step 4: 接进 `Sidebar.tsx` 与 `App.tsx`，写样式**
 
-- `Sidebar.tsx`：import `DouyuFollowPanel` 与 `type { DouyuFollowStreamer } from '../../shared/douyu-follow'`；`SidebarProps` 加 `onOpenDouyuStreamer: (item: DouyuFollowStreamer) => void;`；函数参数解构加上它；在筛选区 `</div>`（约 781 行）与 `<div className="channel-list">`（约 784 行）之间插入：
+- `Sidebar.tsx`：
+  - import `DouyuFollowPanel` 与 `type { DouyuFollowStreamer } from '../../shared/douyu-follow'`（必要时补 `ChevronRight` 等 lucide 图标在组件内引入）；`SidebarProps` 加 `onOpenDouyuStreamer: (item: DouyuFollowStreamer) => void;`，函数参数解构加上。
+  - 组件内加 `const [sidebarMode, setSidebarMode] = useState<'local' | 'douyu'>('local');`。
+  - 在 `.search-field` 这个 div 之后、`<div className="group-tabs">` 之前插入切换条：
 ```tsx
-<DouyuFollowPanel
-  loggedIn={Boolean(authStatus.douyu?.loggedIn)}
-  searchQuery={searchQuery}
-  onLogin={() => onLoginPlatform('douyu')}
-  onOpenStreamer={onOpenDouyuStreamer}
-/>
+<div className="sidebar-mode-switch" role="tablist" aria-label="侧栏视图">
+  <button type="button" role="tab" aria-selected={sidebarMode === 'local'} className={`sidebar-mode-btn ${sidebarMode === 'local' ? 'active' : ''}`} onClick={() => setSidebarMode('local')}>本地收藏</button>
+  <button type="button" role="tab" aria-selected={sidebarMode === 'douyu'} className={`sidebar-mode-btn ${sidebarMode === 'douyu' ? 'active' : ''}`} onClick={() => setSidebarMode('douyu')}>斗鱼关注</button>
+</div>
+```
+  - 把 `.filter-section` 里属于本地收藏的部分（`.group-tabs` 起到 filter-section 结束前的全部内容）包成 `{sidebarMode === 'local' && (<>…</>)}`。
+  - 把 `<div className="channel-list">…（到该块的闭合 </div>）` 包成 `{sidebarMode === 'local' && (…)}`；紧随其后加：
+```tsx
+{sidebarMode === 'douyu' && (
+  <DouyuFollowPanel
+    loggedIn={Boolean(authStatus.douyu?.loggedIn)}
+    searchQuery={searchQuery}
+    onLogin={() => onLoginPlatform('douyu')}
+    onOpenStreamer={onOpenDouyuStreamer}
+  />
+)}
 ```
 - `App.tsx`：`<Sidebar` 上传：
 ```tsx
@@ -564,7 +583,14 @@ onOpenDouyuStreamer={(item) =>
   })
 }
 ```
-- `sidebar.css` 末尾追加：`.douyu-follow-panel`（上/下边框分隔，`max-height: 40vh; overflow-y: auto`）、`.douyu-follow-header`（flex、space-between、标题小号加粗）、`.douyu-follow-section-title`（小号 `var(--text-muted)`，上下间距）、`.douyu-follow-row`（`display:flex; align-items:center; gap:8px; width:100%; text-align:left;` 无边框、hover 背景、单行省略 `overflow:hidden; text-overflow:ellipsis; white-space:nowrap`）、`.douyu-follow-group-row`（同上，左对齐，含 `.chevron` 旋转）、`.douyu-follow-placeholder/.douyu-follow-error/.douyu-follow-empty`（小号灰字，padding）。颜色统一用现有 CSS 变量，不写死色值。
+- `sidebar.css` 末尾追加：
+  - `.sidebar-mode-switch`：`display:flex; gap:4px; padding:2px; border-radius:8px; background: var(--surface-2); margin-top:8px;`（变量名以该文件现用为准）
+  - `.sidebar-mode-btn`：`flex:1; padding:5px 8px; border:none; background:transparent; color: var(--text-muted); border-radius:6px; font-size:12px; cursor:pointer;`；`.sidebar-mode-btn.active`：`background: var(--accent); color:#fff;`（或该文件现有选中态配色）
+  - `.douyu-follow-panel`：`flex:1; min-height:0; overflow-y:auto; padding:8px 10px; display:flex; flex-direction:column; gap:6px;`
+  - `.douyu-follow-header`：`display:flex; align-items:center; justify-content:space-between; font-weight:600; font-size:12px;`
+  - `.douyu-follow-section-title`：`font-size:11px; color: var(--text-muted); margin:8px 0 4px;`
+  - `.douyu-follow-row`：`display:flex; align-items:center; gap:8px; width:100%; text-align:left; border:none; background:transparent; padding:5px 6px; border-radius:6px; cursor:pointer; color:inherit; font-size:13px;` hover 用现有变量；`.douyu-follow-name` 单行省略；`.douyu-follow-cat` 小号灰字靠右。
+  - `.douyu-follow-group-row` 同 row 但字体 12px、含图标；`.douyu-follow-placeholder/.douyu-follow-error/.douyu-follow-empty/.douyu-follow-more` 小号灰字样式。
 
 - [ ] **Step 5: 类型检查、构建与测试**
 
@@ -575,7 +601,7 @@ Expected: tsc 无错，vite build 成功，测试全过（325 + 21 新测试）
 
 ```bash
 git add src/renderer/components/DouyuFollowPanel.tsx src/renderer/components/Sidebar.tsx src/renderer/App.tsx src/renderer/styles/sidebar.css tests/douyu-follow-wiring.test.cjs
-git -c user.name=yangchao commit -m "feat(douyu-follow): 侧栏斗鱼关注块、原生直播间打开与样式"
+git -c user.name=yangchao commit -m "feat(douyu-follow): 侧栏本地收藏/斗鱼关注切换与关注面板"
 ```
 
 ---
@@ -587,13 +613,13 @@ git -c user.name=yangchao commit -m "feat(douyu-follow): 侧栏斗鱼关注块�
 - Modify: `docs/superpowers/specs/2026-12-16-douyu-follow-sidebar-design.md` §8（把实测到的接口字段/行为补记，若与候选字段不同则同步 Task 1 归一化并在测试中加断言）
 
 **Interfaces:**
-- Consumes: Task 4 的 DOM 类名（`.douyu-follow-panel`、`.douyu-follow-header`、`.douyu-follow-row`、`.douyu-follow-placeholder`、`.douyu-follow-section-title`）；既有 CDP 脚本写法（参考 `scripts/test-sidebar-dot-ui.mjs`：`./node_modules/electron/dist/Electron.app/Contents/MacOS/Electron . --user-data-dir=/tmp/yourown-live-<name> --remote-debugging-port=9334`，CDP 目标取 `type==='page' && url.includes('dist/index.html')`）
+- Consumes: Task 4 的 DOM 类名（`.sidebar-mode-switch`、`.sidebar-mode-btn`、`.douyu-follow-panel`、`.douyu-follow-header`、`.douyu-follow-row`、`.douyu-follow-placeholder`、`.douyu-follow-section-title`）；既有 CDP 脚本写法（参考 `scripts/test-sidebar-dot-ui.mjs`：`./node_modules/electron/dist/Electron.app/Contents/MacOS/Electron . --user-data-dir=/tmp/yourown-live-<name> --remote-debugging-port=9334`，CDP 目标取 `type==='page' && url.includes('dist/index.html')`）
 - Produces: 可重复运行的 `node scripts/test-douyu-follow-ui.mjs`
 
 - [ ] **Step 1: 写 CDP 脚本**（两段验证）
 
-1. **未登录态**（全新 profile `/tmp/yourown-live-douyu-follow`，先确保 app 未运行再清掉该目录的 state 或整个 profile 目录用新名字）：启动 app → 打开宿主页 → 断言 `.douyu-follow-panel` 存在、`.douyu-follow-placeholder` 文案含「登录斗鱼后查看关注列表」、且页面未出现 `.douyu-follow-error`；截图/退出。
-2. **已登录态**：若本机存在默认 profile（Electron 应用 userData 下带 Cookies 的目录，先 `ls` 定位，例如 `~/Library/Application Support/yourown-live` 或 `YourOwn Live`），**复制**（`cp -R`，不得改动原目录）到 `/tmp/yourown-live-douyu-follow-auth`，以 `--user-data-dir=/tmp/yourown-live-douyu-follow-auth` 启动 → 断言展开态下出现三个 `.douyu-follow-section-title`（特别关注 / 分组 / 最近访问）或错误行；点一个 `.douyu-follow-row` → 断言 `settings.panes` 中对应槽位出现 `platform === 'douyu'` 的分屏且 `channelId` 为空（未入本地库），且频道列表长度未变。若本机没有已登录 profile，记录「需人工登录验证」并把脚本第二段保留为可选，报告里写明。
+1. **未登录态**（全新 profile `/tmp/yourown-live-douyu-follow`，用新的目录名避免残留）：启动 app → 打开宿主页 → 断言默认 `.channel-list` 可见且 `.douyu-follow-panel` 不存在 → 点击切换条「斗鱼关注」→ 断言 `.douyu-follow-panel` 存在、`.douyu-follow-placeholder` 文案含「登录斗鱼后查看关注列表」、且页面未出现 `.douyu-follow-error` → 点回「本地收藏」断言 `.channel-list` 恢复；截图/退出。
+2. **已登录态**：若本机存在默认 profile（Electron 应用 userData 下带 Cookies 的目录，先 `ls` 定位，例如 `~/Library/Application Support/yourown-live` 或 `YourOwn Live`），**复制**（`cp -R`，不得改动原目录）到 `/tmp/yourown-live-douyu-follow-auth`，以 `--user-data-dir=/tmp/yourown-live-douyu-follow-auth` 启动 → 点切换条「斗鱼关注」→ 断言出现三个 `.douyu-follow-section-title`（特别关注 / 分组 / 最近访问）或错误行；点一个 `.douyu-follow-row` → 断言 `settings.panes` 中对应槽位出现 `platform === 'douyu'` 的分屏且 `channelId` 为空（未入本地库），且频道列表长度未变。若本机没有已登录 profile，记录「需人工登录验证」并把脚本第二段保留为可选，报告里写明。
 
 - [ ] **Step 2: 跑脚本并确认**
 

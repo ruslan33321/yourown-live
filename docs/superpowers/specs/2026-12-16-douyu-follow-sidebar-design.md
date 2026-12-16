@@ -13,8 +13,8 @@
 ## 2. 目标 / 非目标 / 反目标
 
 **目标**
-- 侧栏出现独立、可折叠的「斗鱼关注」块，位于筛选区之下、本地频道列表之上
-- 块内分三段：特别关注、分组（每个分组可展开）、最近访问
+- 侧栏顶部出现两段切换条「本地收藏 | 斗鱼关注」：选「本地收藏」时侧栏与现在完全一致，选「斗鱼关注」时整块显示斗鱼关注，两者各占满侧栏剩余高度、不同屏混排
+- 斗鱼关注视图内分三段：特别关注、分组（每个分组可展开）、最近访问
 - 点击任意主播 → 原生直播间分屏打开（与「看播排行」里点开未收藏主播同一条路径），不写入本地频道库
 - 未登录斗鱼时给出明确提示，可一键进入现有登录流程
 
@@ -34,16 +34,17 @@
 
 | 决策点 | 选择 |
 | --- | --- |
-| 形态 | 侧栏独立可折叠块（方案 1），不是特殊分组 tab，也不是弹出面板 |
+| 形态 | 侧栏顶部两段切换条「本地收藏 / 斗鱼关注」（替代早先的『独立可折叠块』——折叠块放在本地列表上方会把本地列表挤到下面，用户否决） |
 | 数据范围 | 仅特别关注 / 分组 / 最近访问；**不拉全量关注** |
 | 交互 | 点主播 → 原生直播间打开，不入本地库 |
 | 读写 | 只读；改关注、分组去斗鱼网页 |
 | 数据来源 | 斗鱼关注页自身用的几个接口，借助应用已登录的斗鱼 Cookie |
-| 搜索 | 不另加输入框，复用侧栏顶部搜索框，同时过滤本地收藏与本块 |
-| 初始状态 | 块默认展开（之后记 localStorage）；分组默认全部收起，点开才拉成员 |
+| 搜索 | 不另加输入框，复用侧栏顶部搜索框，过滤当前选中的那一块 |
+| 初始状态 | 每次打开侧栏默认选中「本地收藏」；斗鱼关注内分组默认全部收起，点开才拉成员 |
 | 未登录 | 块仍占位显示「登录斗鱼后查看关注列表」+ 现有登录按钮 |
 | 最近访问 | 只显示第一页；接口给出翻页信息才出「加载更多」，不主动全拉 |
-| 刷新 | 块标题行自带刷新 + 60s 缓存 + 展开/登录变化自动拉；不并入侧栏「刷新开播状态」 |
+| 刷新 | 斗鱼关注视图标题行自带刷新 + 60s 缓存 + 切到该视图/登录变化时自动拉；不并入侧栏「刷新开播状态」 |
+| 其他平台 | 本期只做斗鱼；切换条按「项数组」实现，后续接虎牙/B站/抖音/小红书只需加项与各自 service |
 
 ## 4. 现状与约束
 
@@ -112,38 +113,45 @@ export interface DouyuFollowOverview {
 - IPC（在 main.ts 注册，与其他 `livehub:*` 同处）：
   - `livehub:douyu-follow-overview` → `DouyuFollowOverview`
   - `livehub:douyu-follow-group`（gid, page?）→ `{ ok, loggedIn, members: DouyuFollowStreamer[], hasMore: boolean, error? }`
-- preload 暴露：`getDouyuFollowOverview()`、`getDouyuFollowGroup(gid, page?)`；`LiveHubAPI`（`src/shared/types.ts`）补上这两个方法签名。
+  - `livehub:douyu-follow-recent`（page?）→ `{ ok, loggedIn, recent: DouyuFollowRecent[], hasMore: boolean, error? }`（「最近访问 · 加载更多」用）
+- preload 暴露：`getDouyuFollowOverview(force?)`、`getDouyuFollowGroup(gid, page?)`、`getDouyuFollowRecent(page?)`；`LiveHubAPI`（`src/shared/types.ts`）补上这三个方法签名。
 
-### 5.4 渲染层 `src/renderer/components/DouyuFollowPanel.tsx`
+### 5.4 渲染层 `DouyuFollowPanel.tsx` 与侧栏切换条
 
-挂载位置：`Sidebar.tsx` 筛选区（搜索框 + 分组标签）之后、`<div className="channel-list">` 之前。
-
-结构（自上而下）：
+侧栏结构（`Sidebar.tsx` 内）：
 ```
-┌ 斗鱼关注   [刷新] [折叠▾]            ← 块标题行（独立折叠，状态记 localStorage）
+[搜索框]                                  ← 保持现有位置，两种模式共用
+[ 本地收藏 | 斗鱼关注 ]                    ← 新增两段切换条（sidebar-mode-switch），状态存 Sidebar 本地 state，默认 'local'
+─────────────────────────────
+mode === 'local'：原有的一起不动（分组标签、排序/刷新行、.channel-list）
+mode === 'douyu'：<DouyuFollowPanel> 占满侧栏剩余高度、内部滚动
+```
+
+`DouyuFollowPanel` 内部（自上而下）：
+```
+┌ 斗鱼关注   [刷新]                       ← 视图标题行（无折叠；切换由上面的切换条负责）
 │  特别关注
-│   ● 主播A   [分区]                    ← 开播绿点 + 昵称，点击打开
+│   ● 主播A   [分区]                      ← 开播绿点 + 昵称，点击打开
 │   ○ 主播B
 │  分组
-│   ▸ 我的分组1（12）                   ← 点开才拉成员（懒加载）
+│   ▸ 我的分组1（12）                     ← 点开才拉成员（懒加载）
 │   ▾ 我的分组2（5）
 │       ● 主播C
 │   最近访问
 │   ● 主播D
 │   ...
-└ 加载更多（最近访问分页）
+└ 加载更多（仅在接口说还有下一页时出现）
 ```
 
-- 数据自管：组件 `useEffect` 在挂载（且斗鱼已登录）时调 `window.livehub.getDouyuFollowOverview()`；折叠状态下不拉取（展开才拉，除非已有缓存）。刷新按钮强制重拉。
+- 数据自管：组件挂载（即切到「斗鱼关注」且已登录）时调 `window.livehub.getDouyuFollowOverview(false)`；切走即卸载，不清主进程 60s 缓存，再切回命中缓存。刷新按钮强制重拉（`force=true`）。
 - 登录状态由 `authStatus.douyu.loggedIn`（`AuthStatusMap = Record<PlatformId, PlatformAuthInfo>`）决定；未登录显示一行「登录斗鱼后查看关注列表」+ 按钮（调现有 `onLoginPlatform('douyu')`）；登录状态变为已登录时自动拉一次。
 - 分组：默认只显示分组名 + 人数；点击某组展开时才调 `getDouyuFollowGroup(gid)` 并缓存到本地 state。
-- 最近访问：默认第一页；如果接口返回的总数/下一页信号表明还有更多，底部显示「加载更多」调 page+1；接口若不给分页信息，则不显示该按钮。
-- 块默认展开（便于首次发现），但折叠/展开状态写入 localStorage 后以用户上次选择为准；面板未展开或斗鱼未登录时不发请求。
-- 每项显示：开播圆点（沿用现有 `.live-dot` 风格）+ 昵称；有 roomTitle 则 `title` 提示；接收 Sidebar 传入的 `searchQuery`，在块内三段做本地过滤（`searchStreamers`）。
+- 最近访问：默认第一页；`recentHasMore` 为真时底部显示「加载更多」，调 `getDouyuFollowRecent(page+1)` 追加；接口不给翻页信息时不显示该按钮、不主动全拉。
+- 每项显示：开播圆点（沿用现有 `.live-dot` 风格）+ 昵称；有 roomTitle 则 `title` 提示；接收 Sidebar 传入的 `searchQuery`，在三段做本地过滤（`searchStreamers`）。三段过滤后全空显示「没有匹配的斗鱼关注」。
 - 公开 props：`{ loggedIn: boolean; searchQuery: string; onLogin: () => void; onOpenStreamer: (item: DouyuFollowStreamer) => void }`。
 - 点击项：调 prop `onOpenStreamer(item)`，组件不关心怎么开。
-- 出错：块内一行短文案 + 「重试」按钮，不弹窗、不影响本地列表。
-- 折叠状态存 `localStorage: yourownlive:douyu-follow-open`（像浮钮那样，不进 `PersistedState`，避免状态迁移）。
+- 出错：视图内一行短文案 + 「重试」按钮，不弹窗、不影响本地列表。
+- 不做折叠记忆 localStorage（切换条状态只在会话内）。
 
 ### 5.5 打开直播间
 
@@ -162,16 +170,18 @@ openUnbookmarkedStreamerSmart({
 
 ### 5.6 样式
 
-新样式放 `src/renderer/styles/sidebar.css`：`.douyu-follow-panel`、`.douyu-follow-header`、`.douyu-follow-section`、`.douyu-follow-row` 等，沿用现有 CSS 变量（`--text-muted`、`--accent` 等）。最大高度限制 + 内部滚动，避免把本地频道列表挤出视野。
+新样式放 `src/renderer/styles/sidebar.css`：`.sidebar-mode-switch`（切换条，两段按钮，选中态用 `--accent`）、`.douyu-follow-panel`（flex:1、overflow-y:auto）、`.douyu-follow-header`、`.douyu-follow-section`、`.douyu-follow-section-title`、`.douyu-follow-row`、`.douyu-follow-group-row`、`.douyu-follow-placeholder/.douyu-follow-error/.douyu-follow-empty/.douyu-follow-more`，沿用现有 CSS 变量。
 
 ### 5.7 测试
 
-- 单测 `tests/douyu-follow.test.cjs`：四个归一化函数的正常/缺字段/字符串 JSON/`show_status` 各取值；`searchStreamers`；缓存 TTL 纯函数；连线护栏（SplitGrid 无关，检查 Sidebar 挂载了 `DouyuFollowPanel`、App 把 `openUnbookmarkedStreamerSmart` 传下去、main.ts 注册了两个 IPC、preload 暴露两个方法且未把 Cookie 透传到渲染层）。
-- 真实 app 验证（CDP 脚本，`scripts/test-douyu-follow-ui.mjs`）：未登录态显示登录提示且不请求接口；登录态（如本机有登录）显示三块结构、点开某主播产生一个未收藏的斗鱼分屏（`guestId` 与直连流端口出现，不是网页壳）；折叠/展开、分组懒加载请求次数。
+- 单测 `tests/douyu-follow.test.cjs`：归一化函数的正常/缺字段/字符串 JSON/`show_status` 各取值；`searchStreamers`；缓存 TTL 纯函数；连线护栏（Sidebar 有切换条且 local 模式下频道列表照旧、douyu 模式下挂载 `DouyuFollowPanel`；App 把 `openUnbookmarkedStreamerSmart` 传下去；main.ts 注册三个 IPC、preload 暴露三个方法且不把 Cookie 透传到渲染层）。
+- 真实 app 验证（CDP 脚本，`scripts/test-douyu-follow-ui.mjs`）：默认显示本地收藏列表；切到斗鱼关注（未登录）显示登录提示且不请求接口；登录态（如本机有登录）显示三段结构、点开某主播产生一个未收藏的斗鱼分屏（直连流而非网页壳）、本地频道数不变；切回本地收藏列表照旧。
 
 ## 6. 被否决的方案
 
-- **特殊分组标签 / 顶部弹出面板**：需要在本地分组逻辑里开特例，或藏在二级交互里；用户选了方案 1（独立折叠块）。
+- **放在本地列表上方的独立折叠块**（原方案 1）：折叠块会占掉侧栏上半屏，看本地收藏得往下翻，用户否决。
+- **接在本地频道列表下面的块**：看斗鱼关注要滚到底部，同样不方便。
+- **侧栏顶部两段切换条（选定）**：本地与斗鱼关注各占满侧栏高度、互不挤压；切换一次点击。为以后加其他平台切换项留好位置。
 - **隐藏 webview 打开斗鱼关注页抠 DOM**：依赖页面结构、需要常驻渲染进程，且本质还是网页。
 - **主进程持久化缓存到磁盘**：没有必要；60s 内存缓存 + 手动刷新足够，避免隐私数据落盘。
 
