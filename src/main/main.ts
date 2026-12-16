@@ -3207,8 +3207,16 @@ async function resolveShortLiveInputRestricted(
               sidebarShortcut: shortcut.trim() || undefined,
             },
           };
-          lastSavedState = next;
-          await writeAuthoritativeStateToDisk(next);
+          // StatePersistence writes stateAuthority.getState(), not this
+          // argument, so the change must be applied to the authority first;
+          // only updating lastSavedState would be shadowed and never hit disk.
+          const accepted = acceptDesktopSnapshot(next);
+          if (accepted) {
+            await writeAuthoritativeStateToDisk(accepted.state);
+          } else {
+            lastSavedState = next;
+            await writeAuthoritativeStateToDisk(next);
+          }
         }
       } catch {
         // Registration succeeded; persistence failure must not disable the key.
