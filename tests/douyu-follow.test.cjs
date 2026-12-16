@@ -124,3 +124,41 @@ test('isDouyuFollowCacheFresh: TTL 内新鲜，过期/时钟倒退不新鲜', ()
   assert.equal(isDouyuFollowCacheFresh(1000, 1000 + DOUYU_FOLLOW_CACHE_TTL_MS), false);
   assert.equal(isDouyuFollowCacheFresh(2000, 1000), false);
 });
+
+test('实测形态：列表元素是 JSON 字符串时也能解析（special / group / listbygroup）', () => {
+  const special = normalizeSpecialList({
+    code: 0,
+    data: [JSON.stringify({ room_id: 100, nickname: '斗鱼吃鸡赛事', room_name: '重播', show_status: 1, game_name: '热门游戏' })],
+  });
+  assert.equal(special.length, 1);
+  assert.equal(special[0].roomId, '100');
+  assert.equal(special[0].isLive, true);
+  assert.equal(special[0].categoryName, '热门游戏');
+
+  const groups = normalizeGroupList({
+    error: 0,
+    data: [JSON.stringify({ gid: 3, gname: '常看', count: 4 }), '{bad'],
+  });
+  assert.deepEqual(groups, [{ gid: '3', name: '常看', memberCount: 4 }]);
+
+  const members = normalizeGroupMembers({
+    error: 0,
+    data: [JSON.stringify({ room_id: '55', nickname: '群友', show_status: 0 })],
+  });
+  assert.equal(members.members[0].name, '群友');
+  assert.equal(members.members[0].isLive, false);
+});
+
+test('实测形态：visitedMoreList 用 pageCount/nowPage 判断还有下一页', () => {
+  const first = normalizeRecentVisits({
+    error: 0,
+    data: { list: [{ room_id: '100', nickname: 'A', show_status: 1 }], nowPage: 1, pageCount: 3, total: 347 },
+  });
+  assert.equal(first.hasMore, true);
+  assert.equal(first.recent[0].isLive, true);
+  const last = normalizeRecentVisits({
+    error: 0,
+    data: { list: [{ room_id: '100', nickname: 'A' }], nowPage: 3, pageCount: 3, total: 347 },
+  });
+  assert.equal(last.hasMore, false);
+});

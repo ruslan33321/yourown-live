@@ -77,7 +77,7 @@ test('成功：三接口并发发出，带 cookie 与 form body；结果归一�
   assert.equal(byUrl[DOUYU_FOLLOW_ENDPOINTS.special].method, 'GET');
   assert.equal(byUrl[DOUYU_FOLLOW_ENDPOINTS.special].headers.cookie, 'acf_auth=x; acf_uid=1');
   assert.equal(byUrl[DOUYU_FOLLOW_ENDPOINTS.groupList].method, 'POST');
-  assert.equal(byUrl[DOUYU_FOLLOW_ENDPOINTS.groupList].body, 'rid=0');
+  assert.equal(byUrl[DOUYU_FOLLOW_ENDPOINTS.groupList].body, '{}');
   assert.match(
     byUrl[DOUYU_FOLLOW_ENDPOINTS.groupList].headers['content-type'],
     /x-www-form-urlencoded/

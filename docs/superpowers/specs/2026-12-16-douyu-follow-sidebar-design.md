@@ -190,15 +190,23 @@ openUnbookmarkedStreamerSmart({
 - 具体字段名（`room_id` / `nickname` / `room_name` / `show_status` / `avatar` 等）以实测响应为准；归一化函数是新旧字段名都试的字典式取值。
 - 视觉细节（间距、圆点大小、折叠箭头图标）。
 
-## 8. 实测与风险点（2026-12-16 更新）
+## 8. 实测记录（2026-12-16，真实登录态）
 
-已用 `scripts/test-douyu-follow-ui.mjs` 在真实 Electron + CDP 中验证：
-- **未登录态（全新 profile）**：默认选中「本地收藏」且本地列表可见；点「斗鱼关注」后本地列表隐藏、面板出现「登录斗鱼后查看关注列表 + 登录斗鱼」、无错误行；点回「本地收藏」恢复。全部通过。
-- **已登录态**：本机两个 Electron profile（`yourown-live`、`Electron`）都未登录斗鱼，CDP 脚本走到登录占位即 SKIP。**四个接口带真实 Cookie 的响应结构尚未实测**；用户登录斗鱼后执行 `node scripts/test-douyu-follow-ui.mjs --attach`（附着到运行中带 9334 调试端口的应用，不复制 profile）即可验证三段数据与原生分屏打开。
+用真实登录的 `persist:livehub` 会话实测四个接口，并用 `scripts/test-douyu-follow-ui.mjs` 在真实 Electron + CDP 验证：
 
-仍待登录后确认的风险点：
-1. **接口字段与参数**：四个接口的实际字段（`room_id` / `nickname` / `room_name` / `show_status` 等）按候选键字典归一化；若实测字段不在候选里，补进 `src/shared/douyu-follow.ts` 的候选数组并加测试。`listwithspecial` 的 `data` 按字符串/对象两种都兼容；`rid=0` 是否返回全部分组待确认；是否缺公共参数/sign 待确认。
-2. **最近访问分页**：`visitedMoreList?cid1=0&page=N` 的 `has_more`/总数信号是否返回；没有时页面不显示「加载更多」。
-3. **登录态识别**：Cookie 存在但被接口判未登录（`error/code=-1` 或 msg 含未登录）时按未登录展示，已由单测覆盖。
-4. **开播状态**：`show_status` 仅 `'1'` 算开播，只作本块展示。
-5. **限流**：靠 60s 内存缓存 + 手动刷新规避；频繁刷新若被限流，表现为固定错误文案 + 重试。
+| 数据 | 实测结论 |
+| --- | --- |
+| 特别关注 `GET follow/special` | 返回 `{code:0,data:[...]}`；`data` 元素是 **JSON 字符串**（页面用 `GSON.parse`）；当前账号为空数组 |
+| 分组列表 | `POST followgroup/listwithspecial` body `rid=0` 返回 `{"error":1009200001,"msg":"非法参数"}`，**不可用**；改用 `POST followgroup/list` body `{}`，返回 `{error:0,data:[...]}`，`data` 元素同样是 JSON 字符串（字段 `gid` / `gname` 等）；当前账号为空数组 |
+| 组内主播 `POST follow/listbygroup` | form `gid,offset,sort,limit`；`data` 元素同样按 JSON 字符串解析 |
+| 最近访问 `GET visitedMoreList?cid1=0&page=1` | 返回 `{error:0,data:{list:[...],nowPage,pageCount,total,limit}}`；`list` 项字段 `room_id`/`nickname`/`room_name`/`game_name`/`show_status`（1=开播）/`room_src`；**无 `has_more`**，用 `nowPage < pageCount` 判断还有下一页；第 1 页 120 条 |
+
+实测数据（该账号）：特别关注 0、分组 0、最近访问 120 条；真实 app 点「斗鱼关注」显示「最近访问」120 行且无错误；点第一条主播 → 打开 `https://www.douyu.com/100` 斗鱼分屏且 `channelId` 为空、本地收藏数量不变（5 → 5）。
+
+已修正的代码点：
+- 分组接口改为 `followgroup/list` + body `{}`
+- 列表元素为 JSON 字符串时自动解析（特别关注 / 分组 / 组内主播 / 最近访问均兼容字符串与对象）
+- 分组名字段候选增加 `gname`
+- 最近访问 `hasMore` 支持 `has_more` 及 `nowPage < pageCount` / `total` 推导
+
+仍未实测：有分组的账号的组内主播页（`listbygroup`）与真实「特别关注」非空时的展示；字段按页面脚本解析逻辑与候选键兜底，若实测有偏差需再补候选键。

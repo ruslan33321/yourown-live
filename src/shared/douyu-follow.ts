@@ -68,11 +68,25 @@ const CATEGORY_KEYS = ['cate_name', 'cateName', 'game_name', 'gameName', 'catego
 const LIVE_KEYS = ['show_status', 'showStatus'];
 const VISITED_AT_KEYS = ['visit_time', 'visitTime', 'visited_at', 'visitedAt', 'time'];
 const GROUP_ID_KEYS = ['group_id', 'groupId', 'gid', 'id'];
-const GROUP_NAME_KEYS = ['group_name', 'groupName', 'name', 'title'];
+const GROUP_NAME_KEYS = ['group_name', 'groupName', 'gname', 'name', 'title'];
 const GROUP_COUNT_KEYS = ['count', 'member_count', 'memberCount', 'follow_count', 'room_count', 'total'];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** 斗鱼列表里的元素有时是 JSON 字符串（GSON.parse），这里兼容两种形态。 */
+function toRecord(value: unknown): Record<string, unknown> | null {
+  if (isRecord(value)) return value;
+  if (typeof value === 'string') {
+    try {
+      const parsed: unknown = JSON.parse(value);
+      return isRecord(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 function pick(obj: Record<string, unknown>, keys: string[]): string | undefined {
@@ -107,8 +121,9 @@ function extractList(data: unknown): unknown[] {
   return [];
 }
 
-function toStreamer(item: unknown): DouyuFollowStreamer | null {
-  if (!isRecord(item)) return null;
+function toStreamer(rawItem: unknown): DouyuFollowStreamer | null {
+  const item = toRecord(rawItem);
+  if (!item) return null;
   const roomId = pick(item, ROOM_ID_KEYS);
   const name = pick(item, NAME_KEYS) ?? pick(item, TITLE_KEYS);
   if (!roomId || !name) return null;
@@ -141,12 +156,13 @@ function toStreamerList(data: unknown): DouyuFollowStreamer[] {
 function toRecentList(data: unknown): DouyuFollowRecent[] {
   const seen = new Set<string>();
   const out: DouyuFollowRecent[] = [];
-  for (const item of extractList(data)) {
-    const streamer = toStreamer(item);
+  for (const rawItem of extractList(data)) {
+    const streamer = toStreamer(rawItem);
     if (!streamer || seen.has(streamer.roomId)) continue;
     seen.add(streamer.roomId);
     const recent: DouyuFollowRecent = streamer;
-    if (isRecord(item)) {
+    const item = toRecord(rawItem);
+    if (item) {
       const visitedAt = pickNumber(item, VISITED_AT_KEYS);
       if (visitedAt !== undefined) {
         recent.visitedAt = visitedAt < 1e12 ? visitedAt * 1000 : visitedAt;
@@ -195,8 +211,9 @@ export function normalizeGroupList(raw: unknown): DouyuFollowGroup[] {
   if (!envelope.ok) return [];
   const seen = new Set<string>();
   const groups: DouyuFollowGroup[] = [];
-  for (const item of extractList(envelope.data)) {
-    if (!isRecord(item)) continue;
+  for (const rawItem of extractList(envelope.data)) {
+    const item = toRecord(rawItem);
+    if (!item) continue;
     const gid = pick(item, GROUP_ID_KEYS);
     const name = pick(item, GROUP_NAME_KEYS);
     if (!gid || !name || seen.has(gid)) continue;
@@ -224,7 +241,20 @@ export function normalizeRecentVisits(raw: unknown): {
 } {
   const envelope = parseDouyuEnvelope(raw);
   if (!envelope.ok) return { recent: [], hasMore: false };
-  return { recent: toRecentList(envelope.data), hasMore: readHasMore(envelope.data) ?? false };
+  const recent = toRecentList(envelope.data);
+  const explicit = readHasMore(envelope.data);
+  let hasMore = explicit;
+  if (hasMore === undefined && isRecord(envelope.data)) {
+    const pageCount = Number(envelope.data.pageCount ?? envelope.data.page_count);
+    const nowPage = Number(envelope.data.nowPage ?? envelope.data.now_page);
+    if (Number.isFinite(pageCount) && Number.isFinite(nowPage)) {
+      hasMore = nowPage < pageCount;
+    } else {
+      const total = Number(envelope.data.total);
+      hasMore = Number.isFinite(total) && recent.length < total;
+    }
+  }
+  return { recent, hasMore: hasMore ?? false };
 }
 
 export function searchStreamers<T extends DouyuFollowStreamer>(list: T[], query: string): T[] {

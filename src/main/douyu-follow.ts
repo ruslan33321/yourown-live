@@ -22,7 +22,7 @@ export const DOUYU_FOLLOW_ERROR = '斗鱼关注加载失败，请稍后重试';
 
 export const DOUYU_FOLLOW_ENDPOINTS = {
   special: 'https://www.douyu.com/wgapi/livenc/liveweb/follow/special',
-  groupList: 'https://www.douyu.com/wgapi/livenc/liveweb/followgroup/listwithspecial',
+  groupList: 'https://www.douyu.com/wgapi/livenc/liveweb/followgroup/list',
   groupMembers: 'https://www.douyu.com/wgapi/livenc/liveweb/follow/listbygroup',
   recentVisits: 'https://www.douyu.com/wgapi/livenc/liveweb/visitedMoreList',
 };
@@ -147,7 +147,7 @@ export function createDouyuFollowService(deps: DouyuFollowDeps): DouyuFollowServ
 
     const [specialRes, groupRes, recentRes] = await Promise.all([
       requestEnvelope(cookie, DOUYU_FOLLOW_ENDPOINTS.special, 'GET'),
-      requestEnvelope(cookie, DOUYU_FOLLOW_ENDPOINTS.groupList, 'POST', 'rid=0'),
+      requestEnvelope(cookie, DOUYU_FOLLOW_ENDPOINTS.groupList, 'POST', '{}'),
       requestEnvelope(cookie, `${DOUYU_FOLLOW_ENDPOINTS.recentVisits}?cid1=0&page=1`, 'GET'),
     ]);
     const results = [specialRes, groupRes, recentRes];
