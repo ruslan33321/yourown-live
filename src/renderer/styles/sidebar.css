@@ -1047,9 +1047,21 @@ html[data-theme='dark'] .group-tab.active {
 }
 
 .douyu-follow-section-title {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  border: none;
+  background: transparent;
   font-size: 11px;
   color: var(--text-3);
   padding: 6px 4px 2px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.douyu-follow-section-title:hover {
+  color: var(--text-1);
 }
 
 .douyu-follow-row,

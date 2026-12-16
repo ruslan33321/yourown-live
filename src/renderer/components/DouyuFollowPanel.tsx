@@ -49,6 +49,12 @@ export function DouyuFollowPanel({
   const [recentHasMore, setRecentHasMore] = useState(false);
   const [recentLoading, setRecentLoading] = useState(false);
   const [recentError, setRecentError] = useState<string | null>(null);
+  const [collapsedSections, setCollapsedSections] = useState({
+    special: false,
+    groups: false,
+    recent: false,
+  });
+  const [recentVisible, setRecentVisible] = useState(30);
 
   const load = useCallback(async (force = false) => {
     setLoading(true);
@@ -59,6 +65,7 @@ export function DouyuFollowPanel({
       setRecentExtra([]);
       setRecentHasMore(res.recentHasMore);
       setRecentError(null);
+      setRecentVisible(30);
     } catch {
       setOverview(failedOverview());
     } finally {
@@ -117,6 +124,22 @@ export function DouyuFollowPanel({
     }
   }, [recentPage]);
 
+  const toggleSection = useCallback((key: 'special' | 'groups' | 'recent') => {
+    setCollapsedSections((prev) => ({ ...prev, [key]: !prev[key] }));
+  }, []);
+
+  const renderSectionTitle = (key: 'special' | 'groups' | 'recent', label: string) => (
+    <button
+      type="button"
+      className="douyu-follow-section-title"
+      aria-expanded={!collapsedSections[key]}
+      onClick={() => toggleSection(key)}
+    >
+      {collapsedSections[key] ? <ChevronRight size={11} /> : <ChevronDown size={11} />}
+      <span>{label}</span>
+    </button>
+  );
+
   const renderStreamerRow = (item: DouyuFollowStreamer, keyPrefix = '') => (
     <button
       key={`${keyPrefix}${item.roomId}`}
@@ -139,6 +162,8 @@ export function DouyuFollowPanel({
     : [];
   const recentAll: DouyuFollowRecent[] = okOverview ? [...okOverview.recent, ...recentExtra] : [];
   const recent = searchStreamers(recentAll, searchQuery);
+  const visibleRecent = needle ? recent : recent.slice(0, recentVisible);
+  const recentRemaining = needle ? 0 : recent.length - visibleRecent.length;
   const hasAny = special.length > 0 || groups.length > 0 || recent.length > 0;
 
   return (
@@ -178,15 +203,17 @@ export function DouyuFollowPanel({
         <>
           {special.length > 0 && (
             <div className="douyu-follow-section">
-              <div className="douyu-follow-section-title">特别关注</div>
-              {special.map((item) => renderStreamerRow(item, 'special:'))}
+              {renderSectionTitle('special', '特别关注')}
+              {!collapsedSections.special &&
+                special.map((item) => renderStreamerRow(item, 'special:'))}
             </div>
           )}
 
           {groups.length > 0 && (
             <div className="douyu-follow-section">
-              <div className="douyu-follow-section-title">分组</div>
-              {groups.map((group) => {
+              {renderSectionTitle('groups', '分组')}
+              {!collapsedSections.groups &&
+                groups.map((group) => {
                 const expanded = Boolean(expandedGroups[group.gid]);
                 const memberResult = groupMembers[group.gid];
                 const members = memberResult?.ok
@@ -221,19 +248,32 @@ export function DouyuFollowPanel({
 
           {recent.length > 0 && (
             <div className="douyu-follow-section">
-              <div className="douyu-follow-section-title">最近访问</div>
-              {recent.map((item) => renderStreamerRow(item, 'recent:'))}
-              {recentHasMore && (
-                <button
-                  type="button"
-                  className="douyu-follow-more"
-                  disabled={recentLoading}
-                  onClick={() => void loadMoreRecent()}
-                >
-                  {recentLoading ? '加载中…' : '加载更多'}
-                </button>
+              {renderSectionTitle('recent', '最近访问')}
+              {!collapsedSections.recent && (
+                <>
+                  {visibleRecent.map((item) => renderStreamerRow(item, 'recent:'))}
+                  {recentRemaining > 0 && (
+                    <button
+                      type="button"
+                      className="douyu-follow-more"
+                      onClick={() => setRecentVisible((n) => n + 30)}
+                    >
+                      展开更多（还有 {recentRemaining} 条）
+                    </button>
+                  )}
+                  {recentHasMore && (
+                    <button
+                      type="button"
+                      className="douyu-follow-more"
+                      disabled={recentLoading}
+                      onClick={() => void loadMoreRecent()}
+                    >
+                      {recentLoading ? '加载中…' : '加载更多'}
+                    </button>
+                  )}
+                  {recentError && <div className="douyu-follow-error">{recentError}</div>}
+                </>
               )}
-              {recentError && <div className="douyu-follow-error">{recentError}</div>}
             </div>
           )}
         </>
