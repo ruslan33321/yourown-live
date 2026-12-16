@@ -17,6 +17,7 @@
  *   node scripts/sync-upstream.mjs --apply --skip-tests
  */
 import { execFileSync } from 'node:child_process';
+import { readdirSync } from 'node:fs';
 
 const argv = process.argv.slice(2);
 const apply = argv.includes('--apply');
@@ -136,7 +137,10 @@ console.log('  (conflicts, if any, belong here — main stays a clean mirror of 
 if (!skipTests) {
   say('5/5', 'running tests');
   execFileSync('node', ['scripts/build-native.mjs', '--sync-only'], { stdio: 'inherit' });
-  execFileSync('node', ['--test', 'tests/'], { stdio: 'inherit' });
+  const testFiles = readdirSync('tests')
+    .filter((name) => name.endsWith('.test.cjs'))
+    .map((name) => `tests/${name}`);
+  execFileSync('node', ['--test', ...testFiles], { stdio: 'inherit' });
   execFileSync('cargo', ['test'], { cwd: 'crates/livehub-core', stdio: 'inherit' });
 } else {
   say('5/5', 'skipping tests (--skip-tests)');
