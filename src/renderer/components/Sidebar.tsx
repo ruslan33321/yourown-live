@@ -35,6 +35,7 @@ import {
   parseLiveInput,
   sanitizeXiaohongshuHostId,
 } from '../../shared/platforms';
+import type { DouyuFollowStreamer } from '../../shared/douyu-follow';
 import type {
   AuthStatusMap,
   Channel,
@@ -44,6 +45,7 @@ import type {
   PlatformId,
 } from '../../shared/types';
 import { ConfirmDialog } from './ConfirmDialog';
+import { DouyuFollowPanel } from './DouyuFollowPanel';
 import { formatWatchDuration } from '../../shared/watch-stats';
 
 interface SidebarProps {
@@ -72,6 +74,7 @@ interface SidebarProps {
   onRenameGroup: (oldName: string, newName: string) => void;
   onRestoreDefaultGroups: () => void;
   onOpenChannel: (channel: Channel) => void;
+  onOpenDouyuStreamer: (item: DouyuFollowStreamer) => void;
   onLoginPlatform: (platform: PlatformId) => void;
   onOpenWatchStats: () => void;
   onOpenLoginModal: () => void;
@@ -121,6 +124,7 @@ export function Sidebar({
   onRenameGroup,
   onRestoreDefaultGroups,
   onOpenChannel,
+  onOpenDouyuStreamer,
   onLoginPlatform,
   onOpenWatchStats,
   onOpenLoginModal,
@@ -131,6 +135,7 @@ export function Sidebar({
   const [selectedPlatform, setSelectedPlatform] = useState<ChannelPlatform | 'auto'>('auto');
   const [selectedGroup, setSelectedGroup] = useState(AUTO_GROUP_VALUE);
   const [activeGroupFilter, setActiveGroupFilter] = useState('全部');
+  const [sidebarMode, setSidebarMode] = useState<'local' | 'douyu'>('local');
   const [searchQuery, setSearchQuery] = useState('');
   const [pendingRoomId, setPendingRoomId] = useState<string | null>(null);
   const [resolving, setResolving] = useState(false);
@@ -604,6 +609,28 @@ export function Sidebar({
           )}
         </div>
 
+        <div className="sidebar-mode-switch" role="tablist" aria-label="侧栏视图">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={sidebarMode === 'local'}
+            className={`sidebar-mode-btn ${sidebarMode === 'local' ? 'active' : ''}`}
+            onClick={() => setSidebarMode('local')}
+          >
+            本地收藏
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={sidebarMode === 'douyu'}
+            className={`sidebar-mode-btn ${sidebarMode === 'douyu' ? 'active' : ''}`}
+            onClick={() => setSidebarMode('douyu')}
+          >
+            斗鱼关注
+          </button>
+        </div>
+
+        {sidebarMode === 'local' && (
         <div className="group-tabs">
           {groups.map((g) => {
             const canEditOrDelete = g !== '全部';
@@ -716,7 +743,9 @@ export function Sidebar({
             </button>
           )}
         </div>
+        )}
 
+        {sidebarMode === 'local' && (
         <div className="live-status-bar">
           <button
             type="button"
@@ -779,8 +808,10 @@ export function Sidebar({
             </button>
           </div>
         </div>
+        )}
       </div>
 
+      {sidebarMode === 'local' && (
       <div className="channel-list">
         {filteredChannels.length === 0 ? (
           <div className="channel-empty">
@@ -1084,6 +1115,16 @@ export function Sidebar({
           })
         )}
       </div>
+      )}
+
+      {sidebarMode === 'douyu' && (
+        <DouyuFollowPanel
+          loggedIn={Boolean(authStatus.douyu?.loggedIn)}
+          searchQuery={searchQuery}
+          onLogin={() => onLoginPlatform('douyu')}
+          onOpenStreamer={onOpenDouyuStreamer}
+        />
+      )}
 
       <div className="sidebar-auth-footer">
         <div className="sidebar-auth-grid">

@@ -2100,6 +2100,14 @@ export function App() {
             onRenameGroup={handleRenameGroup}
             onRestoreDefaultGroups={handleRestoreDefaultGroups}
             onOpenChannel={openChannelSmart}
+            onOpenDouyuStreamer={(item) =>
+              openUnbookmarkedStreamerSmart({
+                platform: 'douyu',
+                roomId: item.roomId,
+                url: `https://www.douyu.com/${item.roomId}`,
+                displayName: item.name,
+              })
+            }
             onLoginPlatform={handleLoginPlatform}
             onOpenWatchStats={() => {
               setLoginModalOpen(false);
